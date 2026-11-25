@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const apiVersion = "0.5.8"
+const apiVersion = "0.6.4"
 
 type pluginRule struct {
 	Name     string `json:"name"`

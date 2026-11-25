@@ -42,5 +42,119 @@
     "file": "voicechat.jar",
     "required": true,
     "reason": "Chat de proximite"
+  },
+  {
+    "name": "AuraSkills",
+    "file": "AuraSkills.jar",
+    "required": true,
+    "reason": "Competences de combat, minage, ferme et peche"
+  },
+  {
+    "name": "GravesX",
+    "file": "GravesX.jar",
+    "required": true,
+    "reason": "A la mort, l inventaire reste dans une tombe"
+  },
+  {
+    "name": "EvenMoreFish",
+    "file": "EvenMoreFish.jar",
+    "required": true,
+    "reason": "La peche donne des poissons rares"
+  },
+  {
+    "name": "LevelledMobs",
+    "file": "LevelledMobs.jar",
+    "required": true,
+    "reason": "Les monstres ont un niveau"
+  },
+  {
+    "name": "TreeFella",
+    "file": "TreeFella.jar",
+    "required": true,
+    "reason": "Accroupi, la hache coupe l arbre et la pioche vide le filon"
+  },
+  {
+    "name": "Elevator",
+    "file": "Elevator.jar",
+    "required": true,
+    "reason": "Bloc de fer : saut pour monter, accroupi pour descendre"
+  },
+  {
+    "name": "GSit",
+    "file": "GSit.jar",
+    "required": true,
+    "reason": "S asseoir, se coucher, ramper"
+  },
+  {
+    "name": "DoubleDoors",
+    "file": "DoubleDoors.jar",
+    "required": true,
+    "reason": "Les doubles portes s ouvrent ensemble"
+  },
+  {
+    "name": "VeinMiner",
+    "file": "VeinMiner.jar",
+    "required": true,
+    "reason": "Accroupi, la pioche vide tout le filon"
+  },
+  {
+    "name": "ChestSort",
+    "file": "ChestSort.jar",
+    "required": true,
+    "reason": "Double-clic dans un coffre pour le trier. /sort et /invsort"
+  },
+  {
+    "name": "EssentialsX",
+    "file": "EssentialsX.jar",
+    "required": true,
+    "reason": "Maison, retour et spawn. /sethome /home /back /spawn"
+  },
+  {
+    "name": "FastLeafDecay",
+    "file": "FastLeafDecay.jar",
+    "required": true,
+    "reason": "Les feuilles tombent avec l arbre"
+  },
+  {
+    "name": "AxShulkers",
+    "file": "AxShulkers.jar",
+    "required": true,
+    "reason": "Clic droit sur un shulker pour l ouvrir sans le poser"
+  },
+  {
+    "name": "InfernalMobs",
+    "file": "InfernalMobs.jar",
+    "required": true,
+    "reason": "Des monstres rares sortent avec des pouvoirs"
+  },
+  {
+    "name": "SilkSpawners",
+    "file": "SilkSpawners.jar",
+    "required": true,
+    "reason": "Toucher de soie ramasse un spawner, qu on peut reposer"
+  },
+  {
+    "name": "BetterRTP",
+    "file": "BetterRTP.jar",
+    "required": true,
+    "reason": "/rtp envoie loin, dans une zone sure"
+  },
+  {
+    "name": "PlayerHeads",
+    "file": "PlayerHeads.jar",
+    "required": true,
+    "reason": "Tuer un joueur fait tomber sa tete"
+  },
+  {
+    "name": "BreweryX",
+    "file": "BreweryX.jar",
+    "required": true,
+    "reason": "Brasser des alcools dans un chaudron"
+  },
+  {
+    "name": "Slimefun",
+    "file": "Slimefun.jar",
+    "required": true,
+    "reason": "Machines, electricite et magie. /sf"
   }
 ]

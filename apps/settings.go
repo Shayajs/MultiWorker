@@ -25,14 +25,33 @@ type pluginRule struct {
 }
 
 type Settings struct {
-	RAM          string `json:"ram"`
-	ViaVersion   bool   `json:"viaVersion"`
-	ViaBackwards bool   `json:"viaBackwards"`
-	Relay        bool   `json:"relay"`
+	RAM                string `json:"ram"`
+	ViaVersion         bool   `json:"viaVersion"`
+	ViaBackwards       bool   `json:"viaBackwards"`
+	Relay              bool   `json:"relay"`
+	ViewDistance       int    `json:"viewDistance"`
+	SimulationDistance int    `json:"simulationDistance"`
 }
 
 func defaultSettings() Settings {
-	return Settings{RAM: "2G", ViaVersion: true, ViaBackwards: true, Relay: true}
+	return Settings{
+		RAM:                "2G",
+		ViaVersion:         true,
+		ViaBackwards:       true,
+		Relay:              true,
+		ViewDistance:       10,
+		SimulationDistance: 6,
+	}
+}
+
+func boundDistance(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
 }
 
 func (a *App) settingsPath() string {
@@ -45,6 +64,8 @@ func (a *App) loadSettings() {
 		_ = json.Unmarshal(body, &settings)
 	}
 	settings.RAM = heapOf(settings.RAM)
+	settings.ViewDistance = boundDistance(settings.ViewDistance, 2, 32)
+	settings.SimulationDistance = boundDistance(settings.SimulationDistance, 2, settings.ViewDistance)
 	a.mu.Lock()
 	a.settings = settings
 	a.mu.Unlock()
@@ -58,6 +79,8 @@ func (a *App) GetSettings() Settings {
 
 func (a *App) SaveSettings(settings Settings) string {
 	settings.RAM = heapOf(settings.RAM)
+	settings.ViewDistance = boundDistance(settings.ViewDistance, 2, 32)
+	settings.SimulationDistance = boundDistance(settings.SimulationDistance, 2, settings.ViewDistance)
 	a.mu.Lock()
 	required := append([]string{}, a.required...)
 	a.mu.Unlock()
@@ -181,7 +204,7 @@ func (a *App) dropRemoved() {
 				a.logf("retrait %s: %v", rule.File, err)
 				continue
 			}
-			a.logf("retire %s, il demande Minecraft 1.21", rule.File)
+			a.logf("retire %s", rule.File)
 		}
 	}
 }

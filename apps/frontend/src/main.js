@@ -25,19 +25,7 @@ document.querySelector('#app').innerHTML = `
     <button id="close">Fermer</button>
     <button id="syncbtn">Recuperer</button>
     <button id="updatebtn">Mettre a jour</button>
-  </section>
-  <section class="settings">
-    <label>RAM
-      <select id="ram">
-        <option>1G</option>
-        <option>2G</option>
-        <option>4G</option>
-        <option>8G</option>
-      </select>
-    </label>
-    <label><input id="via" type="checkbox"> ViaVersion</label>
-    <label><input id="back" type="checkbox"> ViaBackwards</label>
-    <label><input id="relay" type="checkbox"> Relais</label>
+    <button id="settingsbtn">Parametres</button>
   </section>
   <pre id="log"></pre>
   <div id="modal" class="modal hidden">
@@ -47,6 +35,56 @@ document.querySelector('#app').innerHTML = `
         <button id="modal-close" type="button">Fermer</button>
       </header>
       <ul id="plugin-list"></ul>
+    </div>
+  </div>
+  <div id="settings-modal" class="modal hidden">
+    <div class="sheet">
+      <header>
+        <h2>Parametres</h2>
+        <button id="settings-close" type="button">Fermer</button>
+      </header>
+      <h3>Ce PC</h3>
+      <div class="local-settings">
+        <label>RAM
+          <select id="ram">
+            <option>1G</option>
+            <option>2G</option>
+            <option>4G</option>
+            <option>8G</option>
+          </select>
+        </label>
+        <label>Rendu
+          <select id="view">
+            <option>6</option>
+            <option>8</option>
+            <option>10</option>
+            <option>12</option>
+            <option>16</option>
+            <option>32</option>
+          </select>
+        </label>
+        <label>Simulation
+          <select id="sim">
+            <option>4</option>
+            <option>6</option>
+            <option>8</option>
+            <option>10</option>
+            <option>12</option>
+          </select>
+        </label>
+        <label>ViaVersion <input id="via" type="checkbox"></label>
+        <label>ViaBackwards <input id="back" type="checkbox"></label>
+        <label>Relais <input id="relay" type="checkbox"></label>
+        <p>Pris en compte au prochain Demarrer.</p>
+      </div>
+      <h3>Serveur</h3>
+      <ul class="server-facts">
+        <li><span>Monde</span> 1.20.1</li>
+        <li><span>Seed</span> <strong id="seed">...</strong></li>
+        <li><span>Mode</span> en ligne</li>
+        <li><span>Vol</span> autorise</li>
+        <li><span>Master</span> 51.38.36.52:35353</li>
+      </ul>
     </div>
   </div>
 `;
@@ -76,11 +114,19 @@ function renderPlugins(plugins) {
 }
 
 function readForm() {
+  const view = Number(document.querySelector('#view').value);
+  let simulation = Number(document.querySelector('#sim').value);
+  if (simulation > view) {
+    simulation = view;
+    document.querySelector('#sim').value = String(view);
+  }
   return {
     ram: document.querySelector('#ram').value,
     viaVersion: document.querySelector('#via').checked,
     viaBackwards: document.querySelector('#back').checked,
     relay: document.querySelector('#relay').checked,
+    viewDistance: view,
+    simulationDistance: simulation,
   };
 }
 
@@ -92,6 +138,7 @@ async function refresh() {
   document.querySelector('#server').textContent = status.server;
   document.querySelector('#sync').textContent = status.sync;
   document.querySelector('#players').textContent = status.players || "...";
+  document.querySelector('#seed').textContent = status.seed || "...";
   renderPlugins(status.plugins);
   const required = status.required || "";
   document.querySelector('#via').disabled = required.includes("ViaVersion");
@@ -107,6 +154,8 @@ async function refresh() {
 
 GetSettings().then((settings) => {
   document.querySelector('#ram').value = settings.ram;
+  document.querySelector('#view').value = String(settings.viewDistance || 10);
+  document.querySelector('#sim').value = String(settings.simulationDistance || 6);
   document.querySelector('#via').checked = settings.viaVersion;
   document.querySelector('#back').checked = settings.viaBackwards;
   document.querySelector('#relay').checked = settings.relay;
@@ -129,7 +178,18 @@ document.querySelector('#modal').onclick = (event) => {
     event.currentTarget.classList.add('hidden');
   }
 };
-for (const id of ['ram', 'via', 'back', 'relay']) {
+document.querySelector('#settingsbtn').onclick = () => {
+  document.querySelector('#settings-modal').classList.remove('hidden');
+};
+document.querySelector('#settings-close').onclick = () => {
+  document.querySelector('#settings-modal').classList.add('hidden');
+};
+document.querySelector('#settings-modal').onclick = (event) => {
+  if (event.target.id === 'settings-modal') {
+    event.currentTarget.classList.add('hidden');
+  }
+};
+for (const id of ['ram', 'view', 'sim', 'via', 'back', 'relay']) {
   document.querySelector('#' + id).onchange = () => SaveSettings(readForm());
 }
 

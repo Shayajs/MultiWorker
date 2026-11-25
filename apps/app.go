@@ -25,7 +25,7 @@ const (
 	publicHost    = "51.38.36.52"
 	baseURL       = "http://51.38.36.52:8090"
 	workerJar     = "multipaper-1.20.1-52.jar"
-	workerVersion = "0.5.8"
+	workerVersion = "0.6.4"
 	apiURL        = "http://51.38.36.52:59971"
 )
 
@@ -46,6 +46,7 @@ type Status struct {
 	Players  string       `json:"players"`
 	Note     string       `json:"note"`
 	Log      string       `json:"log"`
+	Seed     string       `json:"seed"`
 }
 
 type App struct {
@@ -57,6 +58,7 @@ type App struct {
 	server        *exec.Cmd
 	sync          string
 	lines         []string
+	libs          bool
 	agentStarted  bool
 	syncing       bool
 	settings      Settings
@@ -109,6 +111,13 @@ func (a *App) startup(ctx context.Context) {
 			time.Sleep(5 * time.Second)
 		}
 	}()
+	go func() {
+		time.Sleep(8 * time.Second)
+		for {
+			a.syncPluginData()
+			time.Sleep(20 * time.Second)
+		}
+	}()
 }
 
 func (a *App) Status() Status {
@@ -116,7 +125,11 @@ func (a *App) Status() Status {
 	defer a.mu.Unlock()
 	state := "arrêté"
 	if a.server != nil && a.server.Process != nil {
-		state = "en cours"
+		if a.libs {
+			state = "bibliotheques"
+		} else {
+			state = "en cours"
+		}
 	}
 	tail := a.lines
 	if len(tail) > 80 {
@@ -141,6 +154,7 @@ func (a *App) Status() Status {
 		Players:  a.playersText,
 		Note:     "Monde 1.20.1. Un client plus recent peut afficher des artefacts. Le client 1.20.1 les enleve.",
 		Log:      strings.Join(tail, "\n"),
+		Seed:     a.worldSeed,
 	}
 }
 
@@ -190,6 +204,7 @@ func (a *App) launch() error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	a.pullPolicy()
+	a.applyPending()
 	if a.seedDiffers(a.currentSeed()) {
 		if err := a.syncBase(); err != nil {
 			return err
@@ -206,6 +221,7 @@ func (a *App) launch() error {
 		return err
 	}
 	prepareConfigs(a.dir)
+	openSpawners(a.dir)
 	settings := a.currentSettings()
 	a.applyTools(settings)
 	if err := a.requireJars(); err != nil {
@@ -228,22 +244,31 @@ func (a *App) launch() error {
 			}
 		}()
 	}
-	cmd := exec.Command(java,
-		"-Xms1G", "-Xmx"+settings.RAM,
-		"-DbungeecordName="+a.name,
-		"-DmultipaperMasterAddress="+masterAddress,
-		"-Dserver.address="+publicHost,
+	args := []string{
+		"-Xms1G", "-Xmx" + settings.RAM,
+		"-DbungeecordName=" + a.name,
+		"-DmultipaperMasterAddress=" + masterAddress,
+		"-Dserver.address=" + publicHost,
 		"-Dproperties.online-mode=true",
 		"-Dproperties.allow-flight=true",
 		fmt.Sprintf("-Dproperties.server-port=%d", a.port),
-		"-Dproperties.motd=Worker-"+a.name,
-		"-Dproperties.view-distance=10",
-		"-Dproperties.simulation-distance=6",
+		"-Dproperties.motd=Worker-" + a.name,
+		fmt.Sprintf("-Dproperties.view-distance=%d", settings.ViewDistance),
+		fmt.Sprintf("-Dproperties.simulation-distance=%d", settings.SimulationDistance),
 		"-jar", workerJar, "nogui",
-	)
+	}
+	if agent := pdcAgent(a.dir); agent != "" {
+		args = append([]string{"-javaagent:" + agent}, args...)
+	}
+	fixElevator(a.dir)
+	cmd := exec.Command(java, args...)
 	cmd.Dir = a.dir
 	hideWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
@@ -253,17 +278,28 @@ func (a *App) launch() error {
 	}
 	a.mu.Lock()
 	a.server = cmd
+	a.libs = false
 	a.mu.Unlock()
-	a.logf("worker %s sur localhost:%d, mémoire %s", a.name, a.port, settings.RAM)
+	a.logf("worker %s sur localhost:%d, mémoire %s, rendu %d, simulation %d", a.name, a.port, settings.RAM, settings.ViewDistance, settings.SimulationDistance)
 	go func() {
+		defer stdin.Close()
 		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+		askedSpawners := false
 		for scanner.Scan() {
-			a.logf("%s", scanner.Text())
+			line := scanner.Text()
+			if !askedSpawners && strings.Contains(line, "silkspawners setup") {
+				askedSpawners = true
+				_, _ = io.WriteString(stdin, "silkspawners setup\n")
+				a.logf("spawners ouverts a tous")
+			}
+			a.observeServer(line)
 		}
 		cmd.Wait()
 		a.mu.Lock()
 		if a.server == cmd {
 			a.server = nil
+			a.libs = false
 		}
 		a.mu.Unlock()
 		a.logf("le processus du worker s'est arrêté")
@@ -328,6 +364,7 @@ func (a *App) syncBase() error {
 		}
 	}
 	a.loadIndex()
+	a.applyPending()
 	items := manifest.Plugins
 	for _, rule := range a.ruleCopy() {
 		if !rule.Required || rule.File == "" {
@@ -369,6 +406,7 @@ func (a *App) syncBase() error {
 		}()
 	}
 	wg.Wait()
+	a.prunePlugins(manifest.Plugins)
 	a.pruneMap(manifest.Regions)
 	if seed := a.currentSeed(); seed != "" {
 		a.setSync(seed)
@@ -429,18 +467,24 @@ func (a *App) fetch(item fileItem) error {
 		}
 	}
 	target := filepath.Join(a.dir, filepath.FromSlash(item.Path))
+	partial := target + ".new"
 	want := a.hashFor(item.Path)
 	if info, err := os.Stat(target); err == nil && (item.Size < 0 || info.Size() == item.Size) {
 		if want != "" && fileSHA256(target) == want {
 			a.remember(item)
+			os.Remove(partial)
 			return nil
 		}
 		if want == "" && (a.fileCurrent(info, item) || (item.Unix > 0 && !a.indexed(item.Path))) {
 			if item.Unix > 0 && !a.indexed(item.Path) {
 				a.remember(item)
 			}
+			os.Remove(partial)
 			return nil
 		}
+	}
+	if info, err := os.Stat(partial); err == nil && (item.Size < 0 || info.Size() == item.Size) && (want == "" || fileSHA256(partial) == want) {
+		return a.finishFetch(item, partial, target, false)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
@@ -458,22 +502,33 @@ func (a *App) fetch(item fileItem) error {
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s", response.Status)
 	}
-	file, err := os.Create(target)
+	file, err := os.Create(partial)
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(file, response.Body)
 	file.Close()
 	if err != nil {
+		os.Remove(partial)
 		return err
 	}
-	if want != "" && fileSHA256(target) != want {
-		os.Remove(target)
+	if want != "" && fileSHA256(partial) != want {
+		os.Remove(partial)
 		return fmt.Errorf("empreinte différente")
 	}
+	return a.finishFetch(item, partial, target, true)
+}
+
+func (a *App) finishFetch(item fileItem, partial, target string, fresh bool) error {
 	if item.Unix > 0 {
 		stamp := time.Unix(item.Unix, 0)
-		_ = os.Chtimes(target, stamp, stamp)
+		_ = os.Chtimes(partial, stamp, stamp)
+	}
+	if err := installFile(partial, target); err != nil {
+		if fresh && strings.HasPrefix(item.Path, "plugins/") {
+			a.logf("éteins puis démarre pour charger %s", item.Path)
+		}
+		return nil
 	}
 	a.remember(item)
 	a.logf("reçu %s", item.Path)
@@ -484,6 +539,77 @@ func (a *App) fetch(item fileItem) error {
 		a.logf("éteins puis démarre pour charger %s", item.Path)
 	}
 	return nil
+}
+
+func (a *App) applyPending() {
+	for _, dir := range []string{"plugins", "plugins-off"} {
+		root := filepath.Join(a.dir, dir)
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".jar.new") {
+				continue
+			}
+			src := filepath.Join(root, name)
+			dst := strings.TrimSuffix(src, ".new")
+			if err := installFile(src, dst); err != nil {
+				continue
+			}
+			a.logf("reçu %s", filepath.ToSlash(filepath.Join(dir, strings.TrimSuffix(name, ".new"))))
+		}
+	}
+}
+
+func (a *App) prunePlugins(plugins []fileItem) {
+	keep := map[string]bool{}
+	for _, item := range plugins {
+		if strings.HasPrefix(item.Path, "plugins/") {
+			keep[filepath.Base(item.Path)] = true
+		}
+	}
+	for _, rule := range a.ruleCopy() {
+		if rule.File == "" {
+			continue
+		}
+		if rule.Remove {
+			delete(keep, rule.File)
+			continue
+		}
+		if rule.Required {
+			keep[rule.File] = true
+		}
+	}
+	for _, dir := range []string{"plugins", "plugins-off"} {
+		root := filepath.Join(a.dir, dir)
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".jar") || keep[name] {
+				continue
+			}
+			if err := os.Remove(filepath.Join(root, name)); err != nil {
+				a.logf("retrait %s: %v", name, err)
+				continue
+			}
+			a.logf("retire %s", name)
+		}
+	}
+}
+
+func installFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(src, dst)
 }
 
 func (a *App) loadIndex() {
@@ -552,6 +678,66 @@ func (a *App) setSync(text string) {
 	a.mu.Lock()
 	a.sync = text
 	a.mu.Unlock()
+}
+
+func (a *App) observeServer(line string) {
+	if strings.Contains(line, "Invalid cookie header") || strings.Contains(line, "set-cookie:") {
+		return
+	}
+	library := strings.Contains(line, "SpigotLibraryLoader") && (strings.Contains(line, "Downloading ") || strings.Contains(line, "Loaded library"))
+	library = library || strings.Contains(line, "Downloaded library ")
+	if library {
+		a.mu.Lock()
+		first := !a.libs
+		a.libs = true
+		a.mu.Unlock()
+		if first {
+			a.logf("téléchargement des bibliothèques")
+		}
+		return
+	}
+	if strings.Contains(line, "Done (") {
+		a.mu.Lock()
+		a.libs = false
+		a.mu.Unlock()
+	}
+	a.logf("%s", line)
+}
+
+func fixElevator(dir string) {
+	path := filepath.Join(dir, "plugins", "Elevator", "config.yml")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	next := strings.ReplaceAll(string(body), "ParticleType: WITCH", "ParticleType: SPELL_WITCH")
+	if next != string(body) {
+		_ = os.WriteFile(path, []byte(next), 0o644)
+	}
+}
+
+func openSpawners(dir string) {
+	root := filepath.Join(dir, "plugins")
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "config.yml" {
+			return nil
+		}
+		if !strings.Contains(strings.ToLower(path), "silkspawners") {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		text := string(body)
+		next := strings.ReplaceAll(text, "disableDestroy: false", "disableDestroy: true")
+		next = strings.ReplaceAll(next, "disablePlace: false", "disablePlace: true")
+		next = strings.ReplaceAll(next, "disableChange: false", "disableChange: true")
+		if next != text {
+			_ = os.WriteFile(path, []byte(next), 0o644)
+		}
+		return nil
+	})
 }
 
 func (a *App) logf(format string, args ...any) {

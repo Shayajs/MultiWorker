@@ -19,6 +19,8 @@ export namespace main {
 	    viaVersion: boolean;
 	    viaBackwards: boolean;
 	    relay: boolean;
+	    viewDistance: number;
+	    simulationDistance: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -30,6 +32,8 @@ export namespace main {
 	        this.viaVersion = source["viaVersion"];
 	        this.viaBackwards = source["viaBackwards"];
 	        this.relay = source["relay"];
+	        this.viewDistance = source["viewDistance"];
+	        this.simulationDistance = source["simulationDistance"];
 	    }
 	}
 	export class Status {
@@ -44,6 +48,7 @@ export namespace main {
 	    players: string;
 	    note: string;
 	    log: string;
+	    seed: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
@@ -62,6 +67,7 @@ export namespace main {
 	        this.players = source["players"];
 	        this.note = source["note"];
 	        this.log = source["log"];
+	        this.seed = source["seed"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

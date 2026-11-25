@@ -59,11 +59,12 @@ func serve(args []string) {
 	api := fs.String("api", ":59971", "API des informations worker")
 	baseDir := fs.String("base", "/base", "dossier des plugins")
 	worldDir := fs.String("world", "/worlds", "dossier des mondes du master")
+	pluginDir := fs.String("plugindata", "/plugindata", "données de joueur partagées")
 	_ = fs.Parse(args)
 	if *token == "" {
 		log.Fatal("token manquant")
 	}
-	go serveFiles(*files, *token, *baseDir, *worldDir)
+	go serveFiles(*files, *token, *baseDir, *worldDir, *pluginDir)
 	go serveAPI(*api, *token, *baseDir, *worldDir)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

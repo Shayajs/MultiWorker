@@ -28,7 +28,7 @@ type fileManifest struct {
 	WorldSeed string     `json:"worldSeed"`
 }
 
-func serveFiles(addr, token, baseDir, worldDir string) {
+func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/manifest", func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(r, token) {
@@ -57,6 +57,43 @@ func serveFiles(addr, token, baseDir, worldDir string) {
 		w.Header().Set("X-World-Seed", seed)
 		http.ServeFile(w, r, path)
 	})
+	if pluginDir != "" {
+		_ = os.MkdirAll(pluginDir, 0o755)
+		mux.HandleFunc("/plugindata", func(w http.ResponseWriter, r *http.Request) {
+			if !allowed(r, token) {
+				http.Error(w, "interdit", http.StatusUnauthorized)
+				return
+			}
+			if r.Method != http.MethodGet {
+				http.Error(w, "méthode", http.StatusMethodNotAllowed)
+				return
+			}
+			body, err := json.Marshal(struct {
+				Files []fileItem `json:"files"`
+			}{Files: listPluginData(pluginDir)})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(body)
+		})
+		mux.HandleFunc("/plugindata/", func(w http.ResponseWriter, r *http.Request) {
+			if !allowed(r, token) {
+				http.Error(w, "interdit", http.StatusUnauthorized)
+				return
+			}
+			rel := strings.TrimPrefix(r.URL.Path, "/plugindata/")
+			switch r.Method {
+			case http.MethodGet:
+				servePluginData(w, r, pluginDir, rel)
+			case http.MethodPut:
+				savePluginData(w, r, pluginDir, rel)
+			default:
+				http.Error(w, "méthode", http.StatusMethodNotAllowed)
+			}
+		})
+	}
 	mux.HandleFunc("/files/", func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(r, token) {
 			http.Error(w, "interdit", http.StatusUnauthorized)
