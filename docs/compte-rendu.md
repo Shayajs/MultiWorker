@@ -1,6 +1,8 @@
 # Compte rendu — worker local, master léger
 
-24 novembre 2026. Ce document fige les idées et ce qui est réutilisable. Il ne contient aucun déploiement.
+24 novembre 2026. Note de départ. L’état du projet est dans [README.md](../README.md). Plusieurs choix décrits ici ont changé : les clients récents passent par ViaVersion, et les PC se rejoignent par le relais du VPS.
+
+Ce document fige les idées du premier jour. Il ne contient aucun déploiement.
 
 ## Modèle retenu
 

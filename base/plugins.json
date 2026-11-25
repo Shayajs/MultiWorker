@@ -1,0 +1,46 @@
+[
+  {
+    "name": "ViaVersion",
+    "file": "ViaVersion.jar",
+    "required": true,
+    "reason": "Clients plus recents que 1.20.1"
+  },
+  {
+    "name": "ViaBackwards",
+    "file": "ViaBackwards.jar",
+    "required": true,
+    "reason": "Clients plus anciens que 1.20.1"
+  },
+  {
+    "name": "Chunky",
+    "file": "Chunky.jar",
+    "required": true,
+    "reason": "Pregeneration des chunks"
+  },
+  {
+    "name": "Harbor",
+    "file": "Harbor.jar",
+    "required": true,
+    "reason": "Nuit plus rapide quand des joueurs dorment"
+  },
+  {
+    "name": "TimberFall",
+    "file": "TimberFall.jar",
+    "required": false,
+    "remove": true,
+    "reason": "Demande Minecraft 1.21"
+  },
+  {
+    "name": "Aeternum Seasons",
+    "file": "AeternumSeasons.jar",
+    "required": false,
+    "remove": true,
+    "reason": "Demande Minecraft 1.21"
+  },
+  {
+    "name": "Simple Voice Chat",
+    "file": "voicechat.jar",
+    "required": true,
+    "reason": "Chat de proximite"
+  }
+]

@@ -1,0 +1,684 @@
+package main
+
+import (
+	"archive/zip"
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	masterAddress = "51.38.36.52:35353"
+	relayAddress  = "51.38.36.52:35354"
+	relayToken    = "1a4a50fd6f96fc85a7c12183d9ab8fa6"
+	publicHost    = "51.38.36.52"
+	baseURL       = "http://51.38.36.52:8090"
+	workerJar     = "multipaper-1.20.1-52.jar"
+	workerVersion = "0.5.8"
+	apiURL        = "http://51.38.36.52:59971"
+)
+
+type PluginInfo struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+type Status struct {
+	Name     string       `json:"name"`
+	Version  string       `json:"version"`
+	Address  string       `json:"address"`
+	Server   string       `json:"server"`
+	Sync     string       `json:"sync"`
+	Required string       `json:"required"`
+	Plugins  []PluginInfo `json:"plugins"`
+	Update   string       `json:"update"`
+	Players  string       `json:"players"`
+	Note     string       `json:"note"`
+	Log      string       `json:"log"`
+}
+
+type App struct {
+	ctx           context.Context
+	dir           string
+	name          string
+	port          int
+	mu            sync.Mutex
+	server        *exec.Cmd
+	sync          string
+	lines         []string
+	agentStarted  bool
+	syncing       bool
+	settings      Settings
+	required      []string
+	rules         []pluginRule
+	remoteVersion string
+	remoteSHA     string
+	worldSeed     string
+	updateNote    string
+	updateTold    bool
+	updating      bool
+	fileIndex     map[string]string
+	playersText   string
+}
+
+func NewApp() *App {
+	dir, err := os.Executable()
+	if err != nil {
+		dir = "."
+	} else {
+		dir = filepath.Dir(dir)
+	}
+	name, _ := os.Hostname()
+	if name == "" {
+		name = "worker"
+	}
+	app := &App{
+		dir:  dir,
+		name: name,
+		port: portFor(name),
+		sync: "en attente",
+	}
+	app.loadSettings()
+	return app
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go func() {
+		for {
+			if err := a.syncBase(); err != nil {
+				a.logf("synchro: %v", err)
+			}
+			time.Sleep(20 * time.Second)
+		}
+	}()
+	go func() {
+		for {
+			a.fetchPlayers()
+			time.Sleep(5 * time.Second)
+		}
+	}()
+}
+
+func (a *App) Status() Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state := "arrêté"
+	if a.server != nil && a.server.Process != nil {
+		state = "en cours"
+	}
+	tail := a.lines
+	if len(tail) > 80 {
+		tail = tail[len(tail)-80:]
+	}
+	plugins := make([]PluginInfo, 0, len(a.rules))
+	for _, rule := range a.rules {
+		if rule.Name == "" || rule.Remove {
+			continue
+		}
+		plugins = append(plugins, PluginInfo{Name: rule.Name, Reason: rule.Reason})
+	}
+	return Status{
+		Name:     a.name,
+		Version:  workerVersion,
+		Address:  fmt.Sprintf("localhost:%d", a.port),
+		Server:   state,
+		Sync:     a.sync,
+		Required: strings.Join(a.required, ", "),
+		Plugins:  plugins,
+		Update:   a.updateNote,
+		Players:  a.playersText,
+		Note:     "Monde 1.20.1. Un client plus recent peut afficher des artefacts. Le client 1.20.1 les enleve.",
+		Log:      strings.Join(tail, "\n"),
+	}
+}
+
+func (a *App) Start() string {
+	a.mu.Lock()
+	if a.server != nil && a.server.Process != nil {
+		a.mu.Unlock()
+		return "déjà démarré"
+	}
+	a.mu.Unlock()
+	if err := a.launch(); err != nil {
+		a.logf("démarrage: %v", err)
+		return err.Error()
+	}
+	return "démarré"
+}
+
+func (a *App) Stop() string {
+	a.mu.Lock()
+	cmd := a.server
+	a.server = nil
+	a.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		cmd.Process.Kill()
+	}
+	a.logf("worker arrêté")
+	return "arrêté"
+}
+
+func (a *App) Sync() string {
+	go func() {
+		if err := a.syncBase(); err != nil {
+			a.logf("synchro: %v", err)
+		}
+	}()
+	return "synchro lancée"
+}
+
+func (a *App) launch() error {
+	for {
+		a.mu.Lock()
+		busy := a.syncing
+		a.mu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	a.pullPolicy()
+	if a.seedDiffers(a.currentSeed()) {
+		if err := a.syncBase(); err != nil {
+			return err
+		}
+	}
+	if a.seedDiffers(a.currentSeed()) {
+		return fmt.Errorf("carte du nouveau seed pas encore reçue")
+	}
+	java, err := ensureJava(a.dir)
+	if err != nil {
+		return err
+	}
+	if err := ensureFile(filepath.Join(a.dir, workerJar), "https://api.multipaper.io/v2/projects/multipaper/versions/1.20.1/builds/52/downloads/"+workerJar); err != nil {
+		return err
+	}
+	prepareConfigs(a.dir)
+	settings := a.currentSettings()
+	a.applyTools(settings)
+	if err := a.requireJars(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	startAgent := settings.Relay && !a.agentStarted
+	if startAgent {
+		a.agentStarted = true
+	}
+	a.mu.Unlock()
+	if startAgent {
+		go func() {
+			local := fmt.Sprintf("127.0.0.1:%d", a.port)
+			for {
+				if err := runAgent(relayAddress, relayToken, local, a.port); err != nil {
+					a.logf("relais: %v", err)
+				}
+				time.Sleep(2 * time.Second)
+			}
+		}()
+	}
+	cmd := exec.Command(java,
+		"-Xms1G", "-Xmx"+settings.RAM,
+		"-DbungeecordName="+a.name,
+		"-DmultipaperMasterAddress="+masterAddress,
+		"-Dserver.address="+publicHost,
+		"-Dproperties.online-mode=true",
+		"-Dproperties.allow-flight=true",
+		fmt.Sprintf("-Dproperties.server-port=%d", a.port),
+		"-Dproperties.motd=Worker-"+a.name,
+		"-Dproperties.view-distance=10",
+		"-Dproperties.simulation-distance=6",
+		"-jar", workerJar, "nogui",
+	)
+	cmd.Dir = a.dir
+	hideWindow(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.server = cmd
+	a.mu.Unlock()
+	a.logf("worker %s sur localhost:%d, mémoire %s", a.name, a.port, settings.RAM)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			a.logf("%s", scanner.Text())
+		}
+		cmd.Wait()
+		a.mu.Lock()
+		if a.server == cmd {
+			a.server = nil
+		}
+		a.mu.Unlock()
+		a.logf("le processus du worker s'est arrêté")
+	}()
+	return nil
+}
+
+func (a *App) syncBase() error {
+	a.mu.Lock()
+	if a.syncing {
+		a.mu.Unlock()
+		return nil
+	}
+	a.syncing = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.syncing = false
+		a.mu.Unlock()
+	}()
+	a.pullPolicy()
+	a.setSync("lecture de la base")
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/manifest", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Worker-Token", relayToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		a.setSync("base injoignable")
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		a.setSync("base refuse")
+		return fmt.Errorf("manifeste %s", response.Status)
+	}
+	var manifest struct {
+		Plugins   []fileItem `json:"plugins"`
+		Regions   []fileItem `json:"regions"`
+		WorldUnix int64      `json:"worldUnix"`
+		WorldSeed string     `json:"worldSeed"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&manifest); err != nil {
+		return err
+	}
+	if manifest.WorldSeed != "" {
+		a.mu.Lock()
+		a.worldSeed = manifest.WorldSeed
+		a.mu.Unlock()
+	}
+	if a.seedDiffers(manifest.WorldSeed) {
+		if a.serverRunning() {
+			a.logf("nouveau seed %s, arret du serveur pour remplacer la carte", manifest.WorldSeed)
+			a.Stop()
+			time.Sleep(700 * time.Millisecond)
+		}
+		a.resetWorld()
+		a.logf("carte locale effacee, seed %s", manifest.WorldSeed)
+		if manifest.WorldSeed != "" {
+			_ = os.WriteFile(filepath.Join(a.dir, ".seed"), []byte(manifest.WorldSeed), 0o644)
+		}
+	}
+	a.loadIndex()
+	items := manifest.Plugins
+	for _, rule := range a.ruleCopy() {
+		if !rule.Required || rule.File == "" {
+			continue
+		}
+		path := "plugins/" + rule.File
+		found := false
+		for _, item := range items {
+			if item.Path == path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			items = append(items, fileItem{Path: path, Size: -1})
+		}
+	}
+	items = append(items, manifest.Regions...)
+	a.setSync(fmt.Sprintf("0/%d", len(items)))
+	var done int
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	var mu sync.Mutex
+	for _, item := range items {
+		item := item
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			if err := a.fetch(item); err != nil {
+				a.logf("%s: %v", item.Path, err)
+			}
+			mu.Lock()
+			done++
+			current := done
+			mu.Unlock()
+			a.setSync(fmt.Sprintf("%d/%d", current, len(items)))
+		}()
+	}
+	wg.Wait()
+	a.pruneMap(manifest.Regions)
+	if seed := a.currentSeed(); seed != "" {
+		a.setSync(seed)
+	} else {
+		a.setSync(fmt.Sprintf("à jour (%d)", len(items)))
+	}
+	a.logf("synchro terminée, %d fichiers", len(items))
+	a.mu.Lock()
+	running := a.server != nil && a.server.Process != nil
+	a.mu.Unlock()
+	if !running {
+		a.applyTools(a.currentSettings())
+	}
+	return nil
+}
+
+type fileItem struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Unix int64  `json:"unix"`
+}
+
+func (a *App) pruneMap(regions []fileItem) {
+	keep := make(map[string]bool, len(regions))
+	for _, item := range regions {
+		keep[filepath.Clean(filepath.FromSlash(item.Path))] = true
+	}
+	for _, root := range []string{"world", "world_nether", "world_the_end"} {
+		base := filepath.Join(a.dir, root)
+		filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			name := d.Name()
+			if !strings.HasSuffix(name, ".mca") && name != "level.dat" {
+				return nil
+			}
+			rel, err := filepath.Rel(a.dir, path)
+			if err != nil {
+				return nil
+			}
+			rel = filepath.Clean(rel)
+			if keep[rel] {
+				return nil
+			}
+			if err := os.Remove(path); err == nil {
+				a.logf("retire %s", filepath.ToSlash(rel))
+			}
+			return nil
+		})
+	}
+}
+
+func (a *App) fetch(item fileItem) error {
+	for _, rule := range a.ruleCopy() {
+		if rule.Remove && item.Path == "plugins/"+rule.File {
+			return nil
+		}
+	}
+	target := filepath.Join(a.dir, filepath.FromSlash(item.Path))
+	want := a.hashFor(item.Path)
+	if info, err := os.Stat(target); err == nil && (item.Size < 0 || info.Size() == item.Size) {
+		if want != "" && fileSHA256(target) == want {
+			a.remember(item)
+			return nil
+		}
+		if want == "" && (a.fileCurrent(info, item) || (item.Unix > 0 && !a.indexed(item.Path))) {
+			if item.Unix > 0 && !a.indexed(item.Path) {
+				a.remember(item)
+			}
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/files/"+item.Path, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Worker-Token", relayToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s", response.Status)
+	}
+	file, err := os.Create(target)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, response.Body)
+	file.Close()
+	if err != nil {
+		return err
+	}
+	if want != "" && fileSHA256(target) != want {
+		os.Remove(target)
+		return fmt.Errorf("empreinte différente")
+	}
+	if item.Unix > 0 {
+		stamp := time.Unix(item.Unix, 0)
+		_ = os.Chtimes(target, stamp, stamp)
+	}
+	a.remember(item)
+	a.logf("reçu %s", item.Path)
+	a.mu.Lock()
+	running := a.server != nil && a.server.Process != nil
+	a.mu.Unlock()
+	if running && strings.HasPrefix(item.Path, "plugins/") {
+		a.logf("éteins puis démarre pour charger %s", item.Path)
+	}
+	return nil
+}
+
+func (a *App) loadIndex() {
+	index := map[string]string{}
+	body, err := os.ReadFile(filepath.Join(a.dir, "carte.index"))
+	if err == nil {
+		for _, line := range strings.Split(string(body), "\n") {
+			path, stamp, ok := strings.Cut(line, "\t")
+			if ok && path != "" {
+				index[path] = stamp
+			}
+		}
+	}
+	a.mu.Lock()
+	a.fileIndex = index
+	a.mu.Unlock()
+}
+
+func (a *App) indexed(path string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fileIndex == nil {
+		return false
+	}
+	_, ok := a.fileIndex[path]
+	return ok
+}
+
+func (a *App) fileCurrent(info os.FileInfo, item fileItem) bool {
+	if item.Size >= 0 && info.Size() != item.Size {
+		return false
+	}
+	if item.Unix <= 0 {
+		return true
+	}
+	a.mu.Lock()
+	stamp := ""
+	if a.fileIndex != nil {
+		stamp = a.fileIndex[item.Path]
+	}
+	a.mu.Unlock()
+	return stamp == fmt.Sprintf("%d\t%d", item.Size, item.Unix)
+}
+
+func (a *App) remember(item fileItem) {
+	if item.Unix <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fileIndex == nil {
+		a.fileIndex = map[string]string{}
+	}
+	a.fileIndex[item.Path] = fmt.Sprintf("%d\t%d", item.Size, item.Unix)
+	var body strings.Builder
+	for path, stamp := range a.fileIndex {
+		body.WriteString(path)
+		body.WriteByte('\t')
+		body.WriteString(stamp)
+		body.WriteByte('\n')
+	}
+	_ = os.WriteFile(filepath.Join(a.dir, "carte.index"), []byte(body.String()), 0o644)
+}
+
+func (a *App) setSync(text string) {
+	a.mu.Lock()
+	a.sync = text
+	a.mu.Unlock()
+}
+
+func (a *App) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	a.mu.Lock()
+	a.lines = append(a.lines, line)
+	if len(a.lines) > 400 {
+		a.lines = a.lines[len(a.lines)-400:]
+	}
+	a.mu.Unlock()
+}
+
+func prepareConfigs(dir string) {
+	path := filepath.Join(dir, "multipaper.yml")
+	if _, err := os.Stat(path); err != nil {
+		os.WriteFile(path, []byte("peer-connection:\n  compression-threshold: 256\n  consolidation-delay: 2\n"), 0o644)
+	} else if body, err := os.ReadFile(path); err == nil && strings.Contains(string(body), "compression-threshold: 0") {
+		os.WriteFile(path, []byte(strings.Replace(string(body), "compression-threshold: 0", "compression-threshold: 256", 1)), 0o644)
+	}
+	paper := filepath.Join(dir, "config", "paper-global.yml")
+	if body, err := os.ReadFile(paper); err == nil {
+		text := string(body)
+		text = strings.Replace(text, "gen-parallelism: default", "gen-parallelism: true", 1)
+		text = strings.Replace(text, "gen-parallelism: 4", "gen-parallelism: true", 1)
+		text = strings.Replace(text, "io-threads: -1", "io-threads: 2", 1)
+		text = strings.Replace(text, "worker-threads: -1", "worker-threads: 4", 1)
+		text = strings.Replace(text, "player-max-chunk-send-rate: 75.0", "player-max-chunk-send-rate: -1.0", 1)
+		os.WriteFile(paper, []byte(text), 0o644)
+	}
+}
+
+func ensureJava(dir string) (string, error) {
+	name := "java"
+	if runtime.GOOS == "windows" {
+		name = "java.exe"
+	}
+	java := filepath.Join(dir, "runtime", "bin", name)
+	if _, err := os.Stat(java); err == nil {
+		return java, nil
+	}
+	if runtime.GOOS != "windows" {
+		return "", fmt.Errorf("Java privé introuvable")
+	}
+	zipPath := filepath.Join(dir, "java.zip")
+	if err := download(zipPath, "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk"); err != nil {
+		return "", err
+	}
+	defer os.Remove(zipPath)
+	tmp := filepath.Join(dir, "java-tmp")
+	os.RemoveAll(tmp)
+	if err := unzip(zipPath, tmp); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	matches, _ := filepath.Glob(filepath.Join(tmp, "*", "bin", "java.exe"))
+	if len(matches) == 0 {
+		return "", fmt.Errorf("Java introuvable dans l'archive")
+	}
+	if err := os.Rename(filepath.Dir(filepath.Dir(matches[0])), filepath.Join(dir, "runtime")); err != nil {
+		return "", err
+	}
+	return java, nil
+}
+
+func ensureFile(path, url string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	return download(path, url)
+}
+
+func download(path, url string) error {
+	response, err := http.Get(url)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("téléchargement %s", response.Status)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(file, response.Body)
+	return err
+}
+
+func unzip(src, dest string) error {
+	reader, err := zip.OpenReader(src)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	for _, file := range reader.File {
+		target := filepath.Join(dest, file.Name)
+		if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(dest)+string(os.PathSeparator)) {
+			return fmt.Errorf("chemin refusé")
+		}
+		if file.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		in, err := file.Open()
+		if err != nil {
+			out.Close()
+			return err
+		}
+		_, err = io.Copy(out, in)
+		in.Close()
+		out.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

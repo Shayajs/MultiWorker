@@ -1,0 +1,38 @@
+# Essai Docker du 24 novembre, arrêté.
+# La partie se joue avec MultiWorker.exe, pas avec ce fichier.
+# Le mode en ligne y est faux : ne pas le relancer tel quel.
+# Les chemins partent du dossier docs/.
+
+services:
+  worker:
+    image: noevidenz/multipaper:1.20
+    container_name: multiworker-worker
+    ports:
+      - "25565:25565"
+    volumes:
+      - ../Server/worker:/app
+    environment:
+      EULA: "true"
+      JAVA_TOOL_OPTIONS: "-Xms1G -Xmx2G -Djava.net.preferIPv4Stack=true -DbungeecordName=worker-local -DmultipaperMasterAddress=51.38.36.52:35353 -Dserver.address=51.38.36.52 -Dproperties.online-mode=false -Dproperties.motd=Worker-de-ce-PC -Dproperties.view-distance=10 -Dproperties.simulation-distance=6"
+
+  relay:
+    image: alpine:3.20
+    container_name: multiworker-relay
+    depends_on:
+      - worker
+    restart: unless-stopped
+    command: ["/relay", "agent", "-relay", "51.38.36.52:35354", "-token", "1a4a50fd6f96fc85a7c12183d9ab8fa6", "-local", "worker:25565", "-port", "25565"]
+    volumes:
+      - ../relay/multipaper-relay:/relay:ro
+
+  geyser:
+    image: eclipse-temurin:21-jre
+    container_name: multiworker-geyser
+    depends_on:
+      - worker
+    working_dir: /app
+    command: ["java", "-jar", "Geyser-Standalone.jar"]
+    ports:
+      - "19132:19132/udp"
+    volumes:
+      - ../Server/geyser:/app
