@@ -27,3 +27,6 @@ relay/.env
 apps/frontend/node_modules/
 apps/frontend/dist/
 apps/build/
+apps/update/frontend/node_modules/
+apps/update/frontend/dist/
+apps/update/build/
