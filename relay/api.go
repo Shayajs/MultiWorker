@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	apiVersion     = "0.8.3"
+	apiVersion     = "0.8.5"
 	updaterVersion = "0.8.1"
 )
 
@@ -24,7 +24,8 @@ type changeNote struct {
 }
 
 var changelog = []changeNote{
-	{"0.8.3", "La mise a jour garde l ancien programme tant que le nouveau n est pas en place."},
+	{"0.8.5", "La mise a jour ferme Java s il est reste ouvert."},
+	{"0.8.4", "Un etat recu n est plus renvoye. Les niveaux ne s annoncent plus en boucle."},
 	{"0.8.2", "Le port du jeu n est plus garde par une ancienne fenetre Bedrock."},
 	{"0.8.1", "Une seule fenetre. Le jeu s arrete proprement avant la copie. Update.exe se remplace seul. Ce journal."},
 	{"0.8.0", "Mise a jour visible, avec la barre. Une adresse Java, et Autre IP."},

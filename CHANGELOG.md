@@ -1,5 +1,13 @@
 # Journal
 
+## 0.8.5
+
+Si le serveur s’est fermé en laissant Java ouvert, la mise à jour ferme ce Java avant de remplacer le programme.
+
+## 0.8.4
+
+Un état reçu n’est plus renvoyé. Les portes et les composteurs ne reprennent plus l’ancien état au tick suivant. Le message de niveau ne se répète plus quand la compétence a déjà été comptée.
+
 ## 0.8.3
 
 La mise à jour garde l’ancien programme tant que le nouveau n’est pas en place.

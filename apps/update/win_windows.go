@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +15,17 @@ import (
 
 func showWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200}
+}
+
+func endJava(dir string) {
+	if dir == "" {
+		return
+	}
+	needle := strings.ReplaceAll(filepath.Join(dir, "runtime"), `'`, `''`)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command",
+		`$n='`+needle+`'; Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object { $_.CommandLine -like ('*'+$n+'*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	_ = cmd.Run()
 }
 
 func waitPid(pid uint32) {

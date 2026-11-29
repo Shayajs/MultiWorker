@@ -76,18 +76,30 @@ func (a *App) syncPluginData() {
 		}
 		if skillFile(path) {
 			body, err := os.ReadFile(full)
-			if err == nil && skillScore(body) > item.Score+0.5 {
+			if err != nil {
+				continue
+			}
+			localScore := skillScore(body)
+			if !ok {
+				if a.playerOwns(path, info) {
+					if err := a.pushPluginData(client, path, info); err != nil {
+						a.logf("données %s: %v", path, err)
+					}
+				}
+				continue
+			}
+			if localScore > item.Score+0.5 {
 				if err := a.pushPluginData(client, path, info); err != nil {
 					a.logf("données %s: %v", path, err)
 				}
 				continue
 			}
-			if ok && item.Score > skillScore(mustRead(full))+0.5 {
+			if item.Score > localScore+0.5 {
 				if err := a.pullPluginData(client, item); err != nil {
 					a.logf("données %s: %v", path, err)
 				}
-				continue
 			}
+			continue
 		}
 		if a.playerOwns(path, info) {
 			if err := a.pushPluginData(client, path, info); err != nil {
@@ -129,11 +141,6 @@ func skillScore(body []byte) float64 {
 		}
 	}
 	return score
-}
-
-func mustRead(path string) []byte {
-	body, _ := os.ReadFile(path)
-	return body
 }
 
 func keepLocalBackup(dir, rel string) {

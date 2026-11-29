@@ -30,7 +30,7 @@ const (
 	publicHost    = "51.38.36.52"
 	baseURL       = "http://51.38.36.52:8090"
 	workerJar     = "multipaper-1.20.1-52.jar"
-	workerVersion = "0.8.3"
+	workerVersion = "0.8.5"
 	apiURL        = "http://51.38.36.52:59971"
 )
 

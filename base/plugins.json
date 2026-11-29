@@ -87,12 +87,6 @@
     "reason": "S asseoir, se coucher, ramper"
   },
   {
-    "name": "DoubleDoors",
-    "file": "DoubleDoors.jar",
-    "required": true,
-    "reason": "Les doubles portes s ouvrent ensemble"
-  },
-  {
     "name": "VeinMiner",
     "file": "VeinMiner.jar",
     "required": true,
@@ -175,5 +169,11 @@
     "file": "Zone.jar",
     "required": true,
     "reason": "Direct dans la simulation, lot jusqu a la vue. Une dimension vide est dechargee."
+  },
+  {
+    "name": "Trace",
+    "file": "Trace.jar",
+    "required": true,
+    "reason": "Journal local des portes, barrieres et composteurs. Reste sur ce PC."
   }
 ]

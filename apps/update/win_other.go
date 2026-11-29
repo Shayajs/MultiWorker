@@ -10,6 +10,8 @@ import (
 
 func showWindow(*exec.Cmd) {}
 
+func endJava(string) {}
+
 func waitPid(uint32) {}
 
 func relaunchElevated() error {

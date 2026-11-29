@@ -1,6 +1,11 @@
 package mw.zone;
 
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -9,13 +14,15 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.bukkit.Bukkit;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.Material;
 import org.bukkit.Tag;
 import org.bukkit.Chunk;
@@ -25,10 +32,13 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.Bisected;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.Powerable;
+import org.bukkit.block.data.type.Door;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Minecart;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -44,11 +54,13 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.vehicle.VehicleMoveEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
-import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public final class Zone extends JavaPlugin implements Listener {
@@ -57,7 +69,13 @@ public final class Zone extends JavaPlugin implements Listener {
     private final Map<String, Long> directUntil = new HashMap<>();
     private final Map<String, String> pending = new HashMap<>();
     private final Map<String, Pin> pins = new HashMap<>();
+    private final Map<String, String> known = new HashMap<>();
+    private final Map<String, Boolean> received = new HashMap<>();
+    private final Map<String, Long> quiet = new HashMap<>();
+    private final Set<String> plates = new HashSet<>();
     private final Map<UUID, Location> carts = new HashMap<>();
+    private final Map<UUID, Integer> gestured = new HashMap<>();
+    private final Map<UUID, Integer> handled = new HashMap<>();
     private final ThreadLocal<Boolean> applying = ThreadLocal.withInitial(() -> false);
     private HttpClient http;
     private volatile Process geyser;
@@ -74,11 +92,15 @@ public final class Zone extends JavaPlugin implements Listener {
         self = System.getProperty("bungeecordName", "");
         http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(2)).build();
         Bukkit.getPluginManager().registerEvents(this, this);
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            listen(player);
+        }
         Bukkit.getScheduler().runTaskTimer(this, this::keepDimensions, 40L, 40L);
         Bukkit.getScheduler().runTaskTimer(this, this::askModes, 40L, 10L);
         Bukkit.getScheduler().runTaskTimer(this, this::flushLot, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(this, this::flushDirect, 1L, 1L);
         Bukkit.getScheduler().runTaskTimer(this, this::keepAuthority, 1L, 1L);
+        Bukkit.getScheduler().runTaskTimer(this, this::healDoors, 40L, 40L);
         Bukkit.getScheduler().runTaskTimer(this, this::collectAndPull, 60L, 40L);
         Bukkit.getScheduler().runTaskLaterAsynchronously(this, this::startGeyser, 40L);
         Bukkit.getScheduler().runTaskAsynchronously(this, this::directLoop);
@@ -90,6 +112,9 @@ public final class Zone extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         running = false;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            unlisten(player);
+        }
         Process process = geyser;
         if (process != null) {
             process.destroyForcibly();
@@ -173,14 +198,42 @@ public final class Zone extends JavaPlugin implements Listener {
         token = getConfig().getString("token", "");
     }
 
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void ignoreOffHand(PlayerInteractEvent event) {
+        if (event.getHand() != EquipmentSlot.OFF_HAND || event.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK || event.getClickedBlock() == null) {
+            return;
+        }
+        if (Tag.DOORS.isTagged(event.getClickedBlock().getType())) {
+            event.setCancelled(true);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onUse(PlayerInteractEvent event) {
-        if (event.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK || event.getClickedBlock() == null || !local(event.getPlayer())) {
+        org.bukkit.event.block.Action action = event.getAction();
+        if (event.getClickedBlock() == null || !local(event.getPlayer())) {
+            return;
+        }
+        if (action == org.bukkit.event.block.Action.PHYSICAL) {
+            if (!Tag.PRESSURE_PLATES.isTagged(event.getClickedBlock().getType())) {
+                return;
+            }
+        } else if (action != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK || event.getHand() != EquipmentSlot.HAND) {
             return;
         }
         Block block = event.getClickedBlock();
+        if (action == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK && woodenDoor(block)) {
+            event.setCancelled(true);
+            event.setUseInteractedBlock(Event.Result.DENY);
+            event.setUseItemInHand(Event.Result.DENY);
+            handled.put(event.getPlayer().getUniqueId(), Bukkit.getCurrentTick());
+            toggleDoor(block);
+            return;
+        }
+        forget(block);
         String before = block.getBlockData().getAsString();
-        Bukkit.getScheduler().runTaskLater(this, () -> publishUse(block, before), 1L);
+        long wait = block.getType() == Material.COMPOSTER ? 2L : 1L;
+        Bukkit.getScheduler().runTaskLater(this, () -> publishUse(block, before), wait);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -201,12 +254,18 @@ public final class Zone extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlace(BlockPlaceEvent event) {
-        note(event.getBlock(), event.getBlockPlaced().getBlockData().getAsString());
+        if (!local(event.getPlayer())) {
+            return;
+        }
+        playerNote(event.getBlock(), event.getBlockPlaced().getBlockData().getAsString());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBreak(BlockBreakEvent event) {
-        note(event.getBlock(), "minecraft:air");
+        if (!local(event.getPlayer())) {
+            return;
+        }
+        playerNote(event.getBlock(), "minecraft:air");
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -267,7 +326,15 @@ public final class Zone extends JavaPlugin implements Listener {
     }
 
     @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Bukkit.getScheduler().runTask(this, () -> listen(event.getPlayer()));
+    }
+
+    @EventHandler
     public void onQuit(PlayerQuitEvent event) {
+        unlisten(event.getPlayer());
+        gestured.remove(event.getPlayer().getUniqueId());
+        handled.remove(event.getPlayer().getUniqueId());
         if (!local(event.getPlayer())) {
             return;
         }
@@ -286,21 +353,6 @@ public final class Zone extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTaskLaterAsynchronously(this, () -> pull(world, List.of(part)), 1L);
     }
 
-    @EventHandler
-    public void onEntities(EntitiesLoadEvent event) {
-        List<Entity> entities = event.getEntities();
-        World world = event.getChunk().getWorld();
-        Set<UUID> seen = new HashSet<>();
-        Iterator<Entity> iterator = entities.iterator();
-        while (iterator.hasNext()) {
-            Entity entity = iterator.next();
-            UUID id = entity.getUniqueId();
-            if (!seen.add(id) || world.getEntity(id) != null) {
-                iterator.remove();
-            }
-        }
-    }
-
     private void watchPiston(Block piston, List<Block> blocks, BlockFace face) {
         List<Block> spots = new ArrayList<>();
         spots.add(piston);
@@ -316,13 +368,266 @@ public final class Zone extends JavaPlugin implements Listener {
         }, 1L);
     }
 
+    private void listen(Player player) {
+        if (!serverOf(player).isEmpty()) {
+            return;
+        }
+        try {
+            Object handle = player.getClass().getMethod("getHandle").invoke(player);
+            Channel channel = findChannel(handle);
+            if (channel == null || channel.pipeline().get("mw-zone") != null) {
+                return;
+            }
+            UUID id = player.getUniqueId();
+            channel.pipeline().addBefore("packet_handler", "mw-zone", new ChannelInboundHandlerAdapter() {
+                @Override
+                public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                    String type = msg.getClass().getSimpleName().toLowerCase();
+                    if ((type.contains("useitem") || type.contains("blockplace")) && !offHand(msg)) {
+                        Bukkit.getScheduler().runTask(Zone.this, () -> {
+                            Player online = Bukkit.getPlayer(id);
+                            if (online != null) {
+                                missDoor(online);
+                            }
+                        });
+                    }
+                    super.channelRead(ctx, msg);
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unlisten(Player player) {
+        try {
+            Object handle = player.getClass().getMethod("getHandle").invoke(player);
+            Channel channel = findChannel(handle);
+            if (channel != null && channel.pipeline().get("mw-zone") != null) {
+                channel.pipeline().remove("mw-zone");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void missDoor(Player player) {
+        if (!player.isOnline() || !serverOf(player).isEmpty()) {
+            return;
+        }
+        int now = Bukkit.getCurrentTick();
+        Integer done = handled.get(player.getUniqueId());
+        if (done != null && now - done <= 1) {
+            return;
+        }
+        Integer last = gestured.get(player.getUniqueId());
+        if (last != null && now - last < 8) {
+            return;
+        }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        Material type = held.getType();
+        if (player.isSneaking() && type.isBlock() && type != Material.AIR) {
+            return;
+        }
+        if (usesHand(type)) {
+            return;
+        }
+        Block target = player.getTargetBlockExact(5, FluidCollisionMode.NEVER);
+        if (target == null || !woodenDoor(target)) {
+            return;
+        }
+        gestured.put(player.getUniqueId(), now);
+        toggleDoor(target);
+    }
+
+    private boolean usesHand(Material type) {
+        return type.isEdible() || type == Material.BOW || type == Material.CROSSBOW || type == Material.TRIDENT
+                || type == Material.SHIELD || type == Material.SPYGLASS || type == Material.GOAT_HORN
+                || type == Material.POTION || type == Material.SPLASH_POTION || type == Material.LINGERING_POTION
+                || type == Material.HONEY_BOTTLE || type == Material.MILK_BUCKET;
+    }
+
+    private boolean offHand(Object packet) {
+        Class<?> type = packet.getClass();
+        while (type != null && !type.getName().startsWith("java.")) {
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                try {
+                    Object value = field.get(packet);
+                    if (value instanceof Enum<?> hand && hand.getClass().getSimpleName().toLowerCase().contains("hand")) {
+                        return hand.ordinal() == 1 || hand.name().toLowerCase().contains("off");
+                    }
+                } catch (IllegalAccessException ignored) {
+                }
+            }
+            type = type.getSuperclass();
+        }
+        return false;
+    }
+
+    private Channel findChannel(Object start) throws IllegalAccessException {
+        return dig(start, new IdentityHashMap<>(), 0);
+    }
+
+    private Channel dig(Object current, IdentityHashMap<Object, Boolean> visited, int depth) throws IllegalAccessException {
+        if (current == null || depth > 4 || visited.put(current, Boolean.TRUE) != null) {
+            return null;
+        }
+        if (current instanceof Channel channel) {
+            return channel;
+        }
+        String typeName = current.getClass().getName();
+        if (typeName.startsWith("java.") || typeName.startsWith("org.bukkit.")) {
+            return null;
+        }
+        Class<?> type = current.getClass();
+        while (type != null && !type.getName().startsWith("java.")) {
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                Object value = field.get(current);
+                if (value instanceof Channel channel) {
+                    return channel;
+                }
+                if (value == null) {
+                    continue;
+                }
+                String name = value.getClass().getName().toLowerCase();
+                if (name.contains("connection") || name.contains("network") || name.contains("packet") || name.contains("netty")) {
+                    Channel found = dig(value, visited, depth + 1);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            type = type.getSuperclass();
+        }
+        return null;
+    }
+
+    private boolean woodenDoor(Block block) {
+        return Tag.DOORS.isTagged(block.getType()) && block.getType() != Material.IRON_DOOR;
+    }
+
+    private void toggleDoor(Block block) {
+        if (!(block.getBlockData() instanceof Door door)) {
+            return;
+        }
+        boolean open = !door.isOpen();
+        applying.set(true);
+        try {
+            writeDoor(block, open);
+            Block vertical = otherHalf(block, door);
+            if (vertical != null) {
+                writeDoor(vertical, open);
+            }
+        } finally {
+            applying.set(false);
+        }
+        own(block, block.getBlockData().getAsString(), 8000L);
+        ensureMate(block);
+    }
+
+    private void ensureMate(Block block) {
+        if (!(block.getBlockData() instanceof Door door)) {
+            return;
+        }
+        Block other = block.getRelative(door.getHalf() == Door.Half.BOTTOM ? BlockFace.UP : BlockFace.DOWN);
+        if (other.getType() != Material.AIR && other.getType() != block.getType()) {
+            return;
+        }
+        Door mate = other.getBlockData() instanceof Door existing ? existing : (Door) Bukkit.createBlockData(block.getType());
+        Door.Half half = door.getHalf() == Door.Half.BOTTOM ? Door.Half.TOP : Door.Half.BOTTOM;
+        if (other.getType() == block.getType() && mate.getHalf() == half && mate.isOpen() == door.isOpen()
+                && mate.getFacing() == door.getFacing() && mate.getHinge() == door.getHinge() && mate.isPowered() == door.isPowered()) {
+            return;
+        }
+        mate.setHalf(half);
+        mate.setFacing(door.getFacing());
+        mate.setHinge(door.getHinge());
+        mate.setOpen(door.isOpen());
+        mate.setPowered(door.isPowered());
+        applying.set(true);
+        try {
+            other.setBlockData(mate, false);
+        } finally {
+            applying.set(false);
+        }
+        own(other, other.getBlockData().getAsString(), 8000L);
+    }
+
+    private void healDoors() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (!local(player)) {
+                continue;
+            }
+            Location at = player.getLocation();
+            World world = at.getWorld();
+            int x0 = at.getBlockX();
+            int y0 = at.getBlockY();
+            int z0 = at.getBlockZ();
+            for (int x = x0 - 4; x <= x0 + 4; x++) {
+                for (int y = y0 - 2; y <= y0 + 3; y++) {
+                    for (int z = z0 - 4; z <= z0 + 4; z++) {
+                        Block block = world.getBlockAt(x, y, z);
+                        if (block.getBlockData() instanceof Door door && door.getHalf() == Door.Half.BOTTOM) {
+                            ensureMate(block);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void writeDoor(Block block, boolean open) {
+        if (!(block.getBlockData() instanceof Door door)) {
+            return;
+        }
+        door.setOpen(open);
+        block.setBlockData(door, false);
+    }
+
     private void publishUse(Block block, String before) {
         Block now = block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ());
+        if (now.getBlockData() instanceof Door) {
+            return;
+        }
+        if (Tag.PRESSURE_PLATES.isTagged(now.getType())) {
+            playerNote(now, now.getBlockData().getAsString());
+            watchPlate(now);
+            return;
+        }
+        if (now.getType() == Material.COMPOSTER) {
+            own(now, now.getBlockData().getAsString(), 3000L);
+            return;
+        }
         shareUse(now, before);
         if (now.getBlockData() instanceof Bisected bisected && stays(now.getType())) {
             Block other = now.getRelative(bisected.getHalf() == Bisected.Half.TOP ? BlockFace.DOWN : BlockFace.UP);
             own(other, other.getBlockData().getAsString());
         }
+    }
+
+    private void ownDoor(Block block) {
+        if (!(block.getBlockData() instanceof Door door)) {
+            return;
+        }
+        own(block, block.getBlockData().getAsString());
+        Block vertical = otherHalf(block, door);
+        if (vertical != null) {
+            own(vertical, vertical.getBlockData().getAsString());
+        }
+    }
+
+    private Block otherHalf(Block block, Door door) {
+        Block other = block.getRelative(door.getHalf() == Door.Half.TOP ? BlockFace.DOWN : BlockFace.UP);
+        if (other.getType() != block.getType() || !(other.getBlockData() instanceof Door)) {
+            return null;
+        }
+        return other;
     }
 
     private void shareUse(Block block, String before) {
@@ -334,22 +639,72 @@ public final class Zone extends JavaPlugin implements Listener {
             own(block, data);
             return;
         }
-        note(block, data);
-        Bukkit.getScheduler().runTaskLater(this, () -> note(block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ()), block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ()).getBlockData().getAsString()), 30L);
+        playerNote(block, data);
+        if (Tag.BUTTONS.isTagged(block.getType())) {
+            Bukkit.getScheduler().runTaskLater(this, () -> playerNote(block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ()), block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ()).getBlockData().getAsString()), 30L);
+        }
     }
 
     private boolean stays(Material type) {
         return Tag.DOORS.isTagged(type) || Tag.TRAPDOORS.isTagged(type) || Tag.FENCE_GATES.isTagged(type) || type == Material.LEVER;
     }
 
+    private boolean handOnly(Material type) {
+        return stays(type) || Tag.PRESSURE_PLATES.isTagged(type) || Tag.BUTTONS.isTagged(type) || type == Material.COMPOSTER;
+    }
+
     private void own(Block block, String data) {
-        pins.put(blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ()), new Pin(data, System.currentTimeMillis() + 8000L));
-        note(block, data);
+        own(block, data, 8000L);
+    }
+
+    private void own(Block block, String data, long millis) {
+        String key = blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        quiet.remove(key);
+        pins.put(key, new Pin(data, System.currentTimeMillis() + millis));
+        playerNote(block, data);
+    }
+
+    private void forget(Block block) {
+        String key = blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        pins.remove(key);
+        quiet(block, 1500L);
+        if (block.getBlockData() instanceof Door door) {
+            Block vertical = otherHalf(block, door);
+            if (vertical != null) {
+                pins.remove(blockKey(vertical.getWorld().getName(), vertical.getX(), vertical.getY(), vertical.getZ()));
+                quiet(vertical, 1500L);
+            }
+        }
+    }
+
+    private void quiet(Block block, long millis) {
+        quiet.put(blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ()), System.currentTimeMillis() + millis);
+    }
+
+    private void watchPlate(Block block) {
+        String key = blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        if (!plates.add(key)) {
+            quiet(block, 1000L);
+            return;
+        }
+        Bukkit.getScheduler().runTaskTimer(this, task -> {
+            Block now = block.getWorld().getBlockAt(block.getX(), block.getY(), block.getZ());
+            if (!(now.getBlockData() instanceof Powerable power) || !power.isPowered()) {
+                plates.remove(key);
+                quiet.remove(key);
+                playerNote(now, now.getBlockData().getAsString());
+                task.cancel();
+                return;
+            }
+            quiet(now, 1000L);
+        }, 5L, 5L);
     }
 
     private void keepAuthority() {
         long now = System.currentTimeMillis();
+        quiet.entrySet().removeIf(entry -> entry.getValue() < now);
         applying.set(true);
+        List<Block> doors = new ArrayList<>();
         try {
             Iterator<Map.Entry<String, Pin>> pinsLeft = pins.entrySet().iterator();
             while (pinsLeft.hasNext()) {
@@ -371,10 +726,16 @@ public final class Zone extends JavaPlugin implements Listener {
                 if (!block.getBlockData().getAsString().equals(entry.getValue().data)) {
                     block.setBlockData(Bukkit.createBlockData(entry.getValue().data), false);
                 }
+                if (block.getBlockData() instanceof Door) {
+                    doors.add(block);
+                }
             }
         } catch (IllegalArgumentException ignored) {
         } finally {
             applying.set(false);
+        }
+        for (Block door : doors) {
+            ensureMate(door);
         }
         boolean tell = Bukkit.getCurrentTick() % 5 == 0;
         Iterator<Map.Entry<UUID, Location>> riding = carts.entrySet().iterator();
@@ -412,10 +773,33 @@ public final class Zone extends JavaPlugin implements Listener {
     }
 
     private void note(Block block, String payload) {
+        sendState(block, payload, false);
+    }
+
+    private void playerNote(Block block, String payload) {
+        sendState(block, payload, true);
+    }
+
+    private void sendState(Block block, String payload, boolean player) {
         if (applying.get()) {
             return;
         }
+        String key = blockKey(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        if (payload.equals(known.get(key))) {
+            return;
+        }
+        if (!player && (Boolean.TRUE.equals(received.get(key)) || handOnly(block.getType()))) {
+            return;
+        }
+        known.put(key, payload);
+        received.remove(key);
         remember(block.getWorld().getName(), block.getX(), block.getY(), block.getZ(), "block", payload);
+    }
+
+    private void accept(String world, int x, int y, int z, String data) {
+        String key = blockKey(world, x, y, z);
+        known.put(key, data);
+        received.put(key, true);
     }
 
     private void remember(String world, int x, int y, int z, String kind, String payload) {
@@ -671,14 +1055,24 @@ public final class Zone extends JavaPlugin implements Listener {
             if (y < world.getMinHeight() || y > world.getMaxHeight()) {
                 return;
             }
-            Pin pin = pins.get(blockKey(worldName, x, y, z));
-            if (pin != null && pin.until > System.currentTimeMillis() && !pin.data.equals(payload)) {
+            String spot = blockKey(worldName, x, y, z);
+            long now = System.currentTimeMillis();
+            Long until = quiet.get(spot);
+            if (until != null && until > now) {
+                return;
+            }
+            Pin pin = pins.get(spot);
+            if (pin != null && pin.until > now && !pin.data.equals(payload)) {
                 return;
             }
             Block block = world.getBlockAt(x, y, z);
             BlockData data = Bukkit.createBlockData(payload);
             if (!block.getBlockData().equals(data)) {
                 block.setBlockData(data, false);
+            }
+            accept(worldName, x, y, z, payload);
+            if (data instanceof Door) {
+                ensureMate(block);
             }
         } catch (IllegalArgumentException ignored) {
         }

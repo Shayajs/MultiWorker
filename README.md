@@ -4,7 +4,7 @@
 
 MultiWorker fait jouer plusieurs PC sur le même monde Minecraft, chacun sur sa machine. Le jeu ne tourne pas sur le serveur distant. Il tourne à côté du client, sur le PC du joueur. Le serveur distant ne fait que garder la carte et dire quel PC possède quel chunk.
 
-La version du programme est **0.8.3**. Le journal des versions est dans [CHANGELOG.md](CHANGELOG.md), et dans la fenêtre, derrière le livre en haut à droite. Le monde est **Minecraft 1.20.1**, via MultiPaper. Un client plus récent peut se connecter. L’affichage est alors parfois faux. Le client 1.20.1 enlève ces artefacts.
+La version du programme est **0.8.5**. Le journal des versions est dans [CHANGELOG.md](CHANGELOG.md), et dans la fenêtre, derrière le livre en haut à droite. Le monde est **Minecraft 1.20.1**, via MultiPaper. Un client plus récent peut se connecter. L’affichage est alors parfois faux. Le client 1.20.1 enlève ces artefacts.
 
 Le dépôt contient le secret partagé entre les PC et le serveur. Il reste privé.
 

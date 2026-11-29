@@ -1,0 +1,6 @@
+name: Trace
+version: 1.0
+main: mw.trace.Trace
+api-version: "1.20"
+author: MultiWorker
+description: Journal local des portes, barrieres et composteurs.

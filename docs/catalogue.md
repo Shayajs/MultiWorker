@@ -26,7 +26,6 @@ Trois sorts pour ce qui suit.
 | Elevator | Deux blocs de fer : saut pour monter, accroupi pour descendre |
 | GSit | `/gsit`, `/glay`, `/gcrawl` |
 | ChestSort | Double-clic dans un coffre vide, `/sort`, `/invsort` |
-| DoubleDoors | Doubles portes, trappes et portillons s’ouvrent ensemble |
 
 TimberFall et Aeternum Seasons sont dans la liste seulement pour être retirés. Ils demandent Minecraft 1.21.
 
@@ -142,7 +141,6 @@ Côté mods : Farmer’s Delight et sa famille (Alex’s Delight, Aquaculture De
 | --- | --- | --- |
 | Elevator | Blocs de fer | Installé |
 | GSit | S’asseoir, se coucher, ramper | Installé. Les autres PC ne voient pas forcément la pose |
-| DoubleDoors | Doubles portes | Installé |
 | DecentHolograms, FancyHolograms | Texte flottant | Plugin. L’hologramme est une entité ou un fichier |
 | ArmorStandTools, ArmorStandEditor | Poser une armure comme un mannequin | Plugin |
 | HeadDatabase | Des milliers de têtes décoratives | Plugin |

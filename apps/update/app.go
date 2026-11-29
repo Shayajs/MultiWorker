@@ -65,6 +65,8 @@ func (a *App) run() {
 		_ = cmd.Run()
 		cancel()
 	}
+	a.set(6, "arret de java")
+	endJava(filepath.Dir(a.dst))
 	a.set(8, "attente de la fenetre")
 	waitPid(uint32(a.pid))
 	a.set(15, "copie")
