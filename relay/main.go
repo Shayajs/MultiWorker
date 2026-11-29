@@ -60,11 +60,28 @@ func serve(args []string) {
 	baseDir := fs.String("base", "/base", "dossier des plugins")
 	worldDir := fs.String("world", "/worlds", "dossier des mondes du master")
 	pluginDir := fs.String("plugindata", "/plugindata", "données de joueur partagées")
+	dbDSN := fs.String("db", "", "MariaDB des maisons, compétences et métiers")
+	redisAddr := fs.String("redis", "", "Redis des événements de zone")
 	_ = fs.Parse(args)
 	if *token == "" {
 		log.Fatal("token manquant")
 	}
-	go serveFiles(*files, *token, *baseDir, *worldDir, *pluginDir)
+	var store *playerDB
+	if *dbDSN != "" {
+		opened, err := openPlayerDB(*dbDSN, *pluginDir)
+		if err != nil {
+			log.Fatalf("MariaDB: %v", err)
+		}
+		store = opened
+	}
+	if *redisAddr != "" {
+		if _, err := redisCommand(*redisAddr, "PING"); err != nil {
+			log.Printf("Redis absent: %v", err)
+		} else {
+			log.Printf("Redis prêt")
+		}
+	}
+	go serveFiles(*files, *token, *baseDir, *worldDir, *pluginDir, store, *redisAddr)
 	go serveAPI(*api, *token, *baseDir, *worldDir)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

@@ -15,9 +15,11 @@ import (
 )
 
 type fileItem struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-	Unix int64  `json:"unix"`
+	Path  string  `json:"path"`
+	Size  int64   `json:"size"`
+	Unix  int64   `json:"unix"`
+	SHA   string  `json:"sha,omitempty"`
+	Score float64 `json:"score,omitempty"`
 }
 
 type fileManifest struct {
@@ -28,8 +30,10 @@ type fileManifest struct {
 	WorldSeed string     `json:"worldSeed"`
 }
 
-func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
+func serveFiles(addr, token, baseDir, worldDir, pluginDir string, store *playerDB, redisAddr string) {
 	mux := http.NewServeMux()
+	serveEvents(mux, token, redisAddr)
+	serveMWMC(mux, token)
 	mux.HandleFunc("/manifest", func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(r, token) {
 			http.Error(w, "interdit", http.StatusUnauthorized)
@@ -57,8 +61,10 @@ func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
 		w.Header().Set("X-World-Seed", seed)
 		http.ServeFile(w, r, path)
 	})
-	if pluginDir != "" {
-		_ = os.MkdirAll(pluginDir, 0o755)
+	if pluginDir != "" || store != nil {
+		if pluginDir != "" {
+			_ = os.MkdirAll(pluginDir, 0o755)
+		}
 		mux.HandleFunc("/plugindata", func(w http.ResponseWriter, r *http.Request) {
 			if !allowed(r, token) {
 				http.Error(w, "interdit", http.StatusUnauthorized)
@@ -68,9 +74,14 @@ func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
 				http.Error(w, "méthode", http.StatusMethodNotAllowed)
 				return
 			}
+			items, err := pluginFiles(pluginDir, store)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			body, err := json.Marshal(struct {
 				Files []fileItem `json:"files"`
-			}{Files: listPluginData(pluginDir)})
+			}{Files: items})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -86,9 +97,9 @@ func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
 			rel := strings.TrimPrefix(r.URL.Path, "/plugindata/")
 			switch r.Method {
 			case http.MethodGet:
-				servePluginData(w, r, pluginDir, rel)
+				servePluginData(w, r, pluginDir, rel, store)
 			case http.MethodPut:
-				savePluginData(w, r, pluginDir, rel)
+				savePluginData(w, r, pluginDir, rel, store)
 			default:
 				http.Error(w, "méthode", http.StatusMethodNotAllowed)
 			}
@@ -103,7 +114,7 @@ func serveFiles(addr, token, baseDir, worldDir, pluginDir string) {
 		rel = filepath.Clean("/" + rel)[1:]
 		var root string
 		switch {
-		case rel == "MultiWorker.exe":
+		case rel == "MultiWorker.exe" || rel == "Update.exe":
 			root = baseDir
 		case strings.HasPrefix(rel, "plugins/"):
 			root = baseDir
@@ -154,7 +165,7 @@ func buildManifest(baseDir, worldDir string) fileManifest {
 			return nil
 		}
 		name := d.Name()
-		if !includeInMap(name) {
+		if !includeInMap(path, name) {
 			return nil
 		}
 		info, err := d.Info()
@@ -195,7 +206,7 @@ func ensureWorldZip(worldDir string) (string, int64, int64, string, error) {
 	newest := int64(0)
 	var files []string
 	filepath.WalkDir(worldDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !includeInMap(d.Name()) {
+		if err != nil || d.IsDir() || !includeInMap(path, d.Name()) {
 			return nil
 		}
 		info, err := d.Info()
@@ -269,6 +280,9 @@ func ensureWorldZip(worldDir string) (string, int64, int64, string, error) {
 	return dest, info.Size(), newest, seed, nil
 }
 
-func includeInMap(name string) bool {
+func includeInMap(path, name string) bool {
+	if strings.Contains(filepath.ToSlash(path), "/entities/") {
+		return false
+	}
 	return strings.HasSuffix(name, ".mca") || name == "level.dat"
 }

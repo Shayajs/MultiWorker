@@ -1,0 +1,6 @@
+name: MultiWorkerMasterCalls
+version: 1.0
+main: mw.mwmc.Calls
+api-version: "1.20"
+author: MultiWorker
+description: Ordres du serveur. Info, attente, reprise. Separe de Zone.

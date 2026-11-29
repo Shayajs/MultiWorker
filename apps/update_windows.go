@@ -24,45 +24,11 @@ func launchUpdater(dir string) error {
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(current)
-	old := filepath.Join(dir, "MWOld.exe")
+	updater := filepath.Join(dir, "Update.exe")
 	next := filepath.Join(dir, "MWUpdate.exe")
-	scriptPath := filepath.Join(dir, "MWUpdate.cmd")
-	dest := filepath.Join(dir, name)
-	body := "@echo off\r\n" +
-		fmt.Sprintf("cd /d \"%s\"\r\n", dir) +
-		fmt.Sprintf("if exist \"%s\" del /f /q \"%s\"\r\n", old, old) +
-		"set n=0\r\n" +
-		":waitold\r\n" +
-		"set /a n+=1\r\n" +
-		"if %n% GTR 90 exit /b 1\r\n" +
-		fmt.Sprintf("move /Y \"%s\" \"%s\" >nul 2>&1\r\n", current, old) +
-		"if errorlevel 1 (\r\n" +
-		"  ping -n 2 127.0.0.1 >nul\r\n" +
-		"  goto waitold\r\n" +
-		")\r\n" +
-		"set n=0\r\n" +
-		":waitnew\r\n" +
-		"set /a n+=1\r\n" +
-		"if %n% GTR 90 (\r\n" +
-		fmt.Sprintf("  move /Y \"%s\" \"%s\" >nul 2>&1\r\n", old, dest) +
-		"  exit /b 1\r\n" +
-		")\r\n" +
-		fmt.Sprintf("move /Y \"%s\" \"%s\" >nul 2>&1\r\n", next, dest) +
-		"if errorlevel 1 (\r\n" +
-		"  ping -n 2 127.0.0.1 >nul\r\n" +
-		"  goto waitnew\r\n" +
-		")\r\n" +
-		fmt.Sprintf("start \"\" \"%s\"\r\n", dest) +
-		"del /f /q \"%~f0\"\r\n"
-	if err := os.WriteFile(scriptPath, []byte(body), 0o644); err != nil {
-		return err
-	}
-	cmd := exec.Command("cmd.exe", "/c", scriptPath)
+	cmd := exec.Command(updater, "--apply", fmt.Sprint(os.Getpid()), next, current, "--stop")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x00000008 | 0x00000200 | 0x08000000,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200}
 	return cmd.Start()
 }
 
@@ -127,11 +93,5 @@ func replaceFile(src, dst string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return err
-	}
-	return nil
+	return swapFile(tmp, dst)
 }

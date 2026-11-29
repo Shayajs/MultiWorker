@@ -58,8 +58,9 @@
   {
     "name": "EvenMoreFish",
     "file": "EvenMoreFish.jar",
-    "required": true,
-    "reason": "La peche donne des poissons rares"
+    "required": false,
+    "remove": true,
+    "reason": "Retire, la peche speciale gene"
   },
   {
     "name": "LevelledMobs",
@@ -156,5 +157,23 @@
     "file": "Slimefun.jar",
     "required": true,
     "reason": "Machines, electricite et magie. /sf"
+  },
+  {
+    "name": "Floodgate",
+    "file": "Floodgate.jar",
+    "required": true,
+    "reason": "Les joueurs telephone entrent par ce PC, vers le serveur local"
+  },
+  {
+    "name": "MultiWorkerMasterCalls",
+    "file": "MWMC.jar",
+    "required": true,
+    "reason": "Le serveur peut afficher un message, mettre la partie en attente, puis la reprendre."
+  },
+  {
+    "name": "Zone",
+    "file": "Zone.jar",
+    "required": true,
+    "reason": "Direct dans la simulation, lot jusqu a la vue. Une dimension vide est dechargee."
   }
 ]

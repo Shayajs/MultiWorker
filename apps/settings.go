@@ -136,10 +136,13 @@ func (a *App) pullPolicy() {
 		return
 	}
 	var doc struct {
-		WorkerVersion string       `json:"workerVersion"`
-		WorkerSHA256  string       `json:"workerSha256"`
-		WorldSeed     string       `json:"worldSeed"`
-		Plugins       []pluginRule `json:"plugins"`
+		WorkerVersion  string       `json:"workerVersion"`
+		WorkerSHA256   string       `json:"workerSha256"`
+		UpdaterVersion string       `json:"updaterVersion"`
+		UpdaterSHA256  string       `json:"updaterSha256"`
+		WorldSeed      string       `json:"worldSeed"`
+		Plugins        []pluginRule `json:"plugins"`
+		Changes        []ChangeNote `json:"changes"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&doc); err != nil {
 		a.logf("api: %v", err)
@@ -162,14 +165,21 @@ func (a *App) pullPolicy() {
 			forced = true
 		}
 	}
+	localUpdater := fileSHA(filepath.Join(a.dir, "Update.exe"))
 	a.mu.Lock()
 	previousSeed := a.worldSeed
 	a.required = names
 	a.rules = doc.Plugins
 	a.remoteVersion = doc.WorkerVersion
 	a.remoteSHA = doc.WorkerSHA256
+	a.remoteUpdater = doc.UpdaterVersion
+	a.remoteUpdaterSHA = doc.UpdaterSHA256
+	a.localUpdaterSHA = localUpdater
+	a.changes = doc.Changes
 	a.worldSeed = doc.WorldSeed
-	if versionLess(workerVersion, doc.WorkerVersion) {
+	workerNew := doc.WorkerSHA256 != "" && versionLess(workerVersion, doc.WorkerVersion)
+	updaterNew := doc.UpdaterSHA256 != "" && doc.UpdaterSHA256 != localUpdater
+	if workerNew || updaterNew {
 		a.updateNote = "Installer"
 	} else {
 		a.updateNote = "A jour"

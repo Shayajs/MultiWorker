@@ -1,0 +1,7 @@
+name: Zone
+version: 1.1
+main: mw.zone.Zone
+api-version: "1.20"
+softdepend: [floodgate]
+author: MultiWorker
+description: Direct dans la simulation, lot jusqu a la vue. Une dimension vide est dechargee.

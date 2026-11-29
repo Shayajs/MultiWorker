@@ -13,8 +13,15 @@ import (
 var assets embed.FS
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "--shutdown" {
+		shutdownInstance()
+		return
+	}
 	if len(os.Args) >= 5 && os.Args[1] == "--apply-update" {
 		applyUpdate(os.Args[2], os.Args[3], os.Args[4])
+		return
+	}
+	if !lockInstance() {
 		return
 	}
 	app := NewApp()

@@ -1,0 +1,45 @@
+# Relais des workers et MariaDB des données joueur.
+# Le secret et le mot de passe sont dans .env, à côté de ce fichier.
+# Arrêt : cd /home/ubuntu/multipaper-relay && docker compose stop
+
+services:
+  relay:
+    image: alpine:3.20
+    container_name: multipaper-relay
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    command: ["/relay", "serve", "-listen", ":35354", "-token", "${RELAY_TOKEN}", "-files", ":8090", "-base", "/base", "-world", "/worlds", "-plugindata", "/plugindata", "-db", "multiworker:${MARIADB_PASSWORD}@tcp(127.0.0.1:3306)/multiworker?charset=utf8mb4&parseTime=true", "-redis", "127.0.0.1:6379"]
+    volumes:
+      - ./multipaper-relay:/relay:ro
+      - /home/ubuntu/multipaper-base:/base:ro
+      - /home/ubuntu/multipaper-master/data:/worlds:ro
+      - /home/ubuntu/multipaper-plugindata:/plugindata
+
+  redis:
+    image: redis:7-alpine
+    container_name: multipaper-redis
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 96m
+    command: ["redis-server", "--bind", "127.0.0.1", "--port", "6379", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: multipaper-mariadb
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file: [.env]
+    volumes:
+      - /home/ubuntu/multipaper-mariadb:/var/lib/mysql
+    ports:
+      - "127.0.0.1:3306:3306"
+    command: ["--innodb-buffer-pool-size=64M", "--performance-schema=OFF", "--max-connections=30"]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 40s

@@ -22,6 +22,7 @@ Client/*
 !Client/.gitkeep
 
 relay/multipaper-relay
+relay/.env
 
 apps/frontend/node_modules/
 apps/frontend/dist/

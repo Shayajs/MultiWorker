@@ -1,5 +1,19 @@
 export namespace main {
 	
+	export class ChangeNote {
+	    version: string;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChangeNote(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.text = source["text"];
+	    }
+	}
 	export class PluginInfo {
 	    name: string;
 	    reason: string;
@@ -12,6 +26,20 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.reason = source["reason"];
+	    }
+	}
+	export class ServerLink {
+	    name: string;
+	    address: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerLink(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.address = source["address"];
 	    }
 	}
 	export class Settings {
@@ -40,11 +68,13 @@ export namespace main {
 	    name: string;
 	    version: string;
 	    address: string;
+	    servers: ServerLink[];
 	    server: string;
 	    sync: string;
 	    required: string;
 	    plugins: PluginInfo[];
 	    update: string;
+	    changes: ChangeNote[];
 	    players: string;
 	    note: string;
 	    log: string;
@@ -59,11 +89,13 @@ export namespace main {
 	        this.name = source["name"];
 	        this.version = source["version"];
 	        this.address = source["address"];
+	        this.servers = this.convertValues(source["servers"], ServerLink);
 	        this.server = source["server"];
 	        this.sync = source["sync"];
 	        this.required = source["required"];
 	        this.plugins = this.convertValues(source["plugins"], PluginInfo);
 	        this.update = source["update"];
+	        this.changes = this.convertValues(source["changes"], ChangeNote);
 	        this.players = source["players"];
 	        this.note = source["note"];
 	        this.log = source["log"];

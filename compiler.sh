@@ -45,7 +45,11 @@ cp -f appicon.png build/appicon.png
 rm -f build/windows/icon.ico
 wails build -platform windows/amd64
 cp -f build/bin/MultiWorker.exe "${root}/PC/MultiWorker.exe"
+cd "${root}/apps/update"
+wails build -platform windows/amd64
+cp -f build/bin/Update.exe "${root}/PC/Update.exe"
 if [ -d /mnt/c/Users/espin/MultiWorker ]; then
-  cp -f build/bin/MultiWorker.exe /mnt/c/Users/espin/MultiWorker/MultiWorker.exe
+  cp -f "${root}/apps/build/bin/MultiWorker.exe" /mnt/c/Users/espin/MultiWorker/MultiWorker.exe
+  cp -f build/bin/Update.exe /mnt/c/Users/espin/MultiWorker/Update.exe
 fi
 echo "MultiWorker.exe est prêt."

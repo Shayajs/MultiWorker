@@ -4,18 +4,23 @@ import (
 	"archive/zip"
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const (
@@ -25,7 +30,7 @@ const (
 	publicHost    = "51.38.36.52"
 	baseURL       = "http://51.38.36.52:8090"
 	workerJar     = "multipaper-1.20.1-52.jar"
-	workerVersion = "0.6.4"
+	workerVersion = "0.8.3"
 	apiURL        = "http://51.38.36.52:59971"
 )
 
@@ -34,15 +39,27 @@ type PluginInfo struct {
 	Reason string `json:"reason"`
 }
 
+type ServerLink struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+type ChangeNote struct {
+	Version string `json:"version"`
+	Text    string `json:"text"`
+}
+
 type Status struct {
 	Name     string       `json:"name"`
 	Version  string       `json:"version"`
 	Address  string       `json:"address"`
+	Servers  []ServerLink `json:"servers"`
 	Server   string       `json:"server"`
 	Sync     string       `json:"sync"`
 	Required string       `json:"required"`
 	Plugins  []PluginInfo `json:"plugins"`
 	Update   string       `json:"update"`
+	Changes  []ChangeNote `json:"changes"`
 	Players  string       `json:"players"`
 	Note     string       `json:"note"`
 	Log      string       `json:"log"`
@@ -50,28 +67,34 @@ type Status struct {
 }
 
 type App struct {
-	ctx           context.Context
-	dir           string
-	name          string
-	port          int
-	mu            sync.Mutex
-	server        *exec.Cmd
-	sync          string
-	lines         []string
-	libs          bool
-	agentStarted  bool
-	syncing       bool
-	settings      Settings
-	required      []string
-	rules         []pluginRule
-	remoteVersion string
-	remoteSHA     string
-	worldSeed     string
-	updateNote    string
-	updateTold    bool
-	updating      bool
-	fileIndex     map[string]string
-	playersText   string
+	ctx              context.Context
+	dir              string
+	name             string
+	port             int
+	mu               sync.Mutex
+	server           *exec.Cmd
+	stdin            io.WriteCloser
+	sync             string
+	lines            []string
+	libs             bool
+	agentStarted     bool
+	syncing          bool
+	settings         Settings
+	required         []string
+	rules            []pluginRule
+	remoteVersion    string
+	remoteSHA        string
+	remoteUpdater    string
+	remoteUpdaterSHA string
+	localUpdaterSHA  string
+	changes          []ChangeNote
+	worldSeed        string
+	childJob         uintptr
+	updateNote       string
+	updateTold       bool
+	updating         bool
+	fileIndex        map[string]string
+	playersText      string
 }
 
 func NewApp() *App {
@@ -95,8 +118,47 @@ func NewApp() *App {
 	return app
 }
 
+func shareLinks(port int) []ServerLink {
+	links := []ServerLink{{Name: "Java, ce PC", Address: fmt.Sprintf("localhost:%d", port)}}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return links
+	}
+	seen := map[string]bool{}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			text := ip.String()
+			if seen[text] {
+				continue
+			}
+			seen[text] = true
+			links = append(links,
+				ServerLink{Name: "Java, maison", Address: fmt.Sprintf("%s:%d", text, port)},
+				ServerLink{Name: "Bedrock", Address: text + ":19132"},
+			)
+		}
+	}
+	return links
+}
+
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	go a.serveControl()
 	go func() {
 		for {
 			if err := a.syncBase(); err != nil {
@@ -142,15 +204,18 @@ func (a *App) Status() Status {
 		}
 		plugins = append(plugins, PluginInfo{Name: rule.Name, Reason: rule.Reason})
 	}
+	links := shareLinks(a.port)
 	return Status{
 		Name:     a.name,
 		Version:  workerVersion,
-		Address:  fmt.Sprintf("localhost:%d", a.port),
+		Address:  links[0].Address,
+		Servers:  links,
 		Server:   state,
 		Sync:     a.sync,
 		Required: strings.Join(a.required, ", "),
 		Plugins:  plugins,
 		Update:   a.updateNote,
+		Changes:  append([]ChangeNote(nil), a.changes...),
 		Players:  a.playersText,
 		Note:     "Monde 1.20.1. Un client plus recent peut afficher des artefacts. Le client 1.20.1 les enleve.",
 		Log:      strings.Join(tail, "\n"),
@@ -172,14 +237,27 @@ func (a *App) Start() string {
 	return "démarré"
 }
 
+func wailsruntimeQuit(a *App) {
+	if a.ctx != nil {
+		wailsruntime.Quit(a.ctx)
+	}
+}
+
 func (a *App) Stop() string {
 	a.mu.Lock()
 	cmd := a.server
+	in := a.stdin
 	a.server = nil
 	a.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
+		if in != nil {
+			_, _ = io.WriteString(in, "save-all\n")
+			time.Sleep(3 * time.Second)
+		}
 		cmd.Process.Kill()
 	}
+	releaseChildren(a)
+	reapBedrock(a.dir)
 	a.logf("worker arrêté")
 	return "arrêté"
 }
@@ -261,6 +339,10 @@ func (a *App) launch() error {
 		args = append([]string{"-javaagent:" + agent}, args...)
 	}
 	fixElevator(a.dir)
+	reapBedrock(a.dir)
+	if portTaken(a.port) {
+		return fmt.Errorf("le port %d est deja pris", a.port)
+	}
 	cmd := exec.Command(java, args...)
 	cmd.Dir = a.dir
 	hideWindow(cmd)
@@ -276,8 +358,10 @@ func (a *App) launch() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	holdChildren(a, cmd.Process)
 	a.mu.Lock()
 	a.server = cmd
+	a.stdin = stdin
 	a.libs = false
 	a.mu.Unlock()
 	a.logf("worker %s sur localhost:%d, mémoire %s, rendu %d, simulation %d", a.name, a.port, settings.RAM, settings.ViewDistance, settings.SimulationDistance)
@@ -286,6 +370,7 @@ func (a *App) launch() error {
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		askedSpawners := false
+		ops := map[string]bool{}
 		for scanner.Scan() {
 			line := scanner.Text()
 			if !askedSpawners && strings.Contains(line, "silkspawners setup") {
@@ -293,18 +378,45 @@ func (a *App) launch() error {
 				_, _ = io.WriteString(stdin, "silkspawners setup\n")
 				a.logf("spawners ouverts a tous")
 			}
+			if name := localPlayer(line); name != "" && !ops[name] {
+				ops[name] = true
+				_, _ = io.WriteString(stdin, "op "+name+"\n")
+				a.logf("%s est administrateur de ce serveur", name)
+			}
 			a.observeServer(line)
 		}
 		cmd.Wait()
+		releaseChildren(a)
+		reapBedrock(a.dir)
 		a.mu.Lock()
 		if a.server == cmd {
 			a.server = nil
+			a.stdin = nil
 			a.libs = false
 		}
 		a.mu.Unlock()
 		a.logf("le processus du worker s'est arrêté")
 	}()
 	return nil
+}
+
+var localJoin = regexp.MustCompile(`([A-Za-z0-9_]{1,16})\[/127\.0\.0\.1:\d+\] logged in`)
+
+func portTaken(port int) bool {
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return true
+	}
+	ln.Close()
+	return false
+}
+
+func localPlayer(line string) string {
+	found := localJoin.FindStringSubmatch(line)
+	if found == nil {
+		return ""
+	}
+	return found[1]
 }
 
 func (a *App) syncBase() error {
@@ -424,9 +536,11 @@ func (a *App) syncBase() error {
 }
 
 type fileItem struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-	Unix int64  `json:"unix"`
+	Path  string  `json:"path"`
+	Size  int64   `json:"size"`
+	Unix  int64   `json:"unix"`
+	SHA   string  `json:"sha,omitempty"`
+	Score float64 `json:"score,omitempty"`
 }
 
 func (a *App) pruneMap(regions []fileItem) {
@@ -442,6 +556,9 @@ func (a *App) pruneMap(regions []fileItem) {
 			}
 			name := d.Name()
 			if !strings.HasSuffix(name, ".mca") && name != "level.dat" {
+				return nil
+			}
+			if strings.Contains(filepath.ToSlash(path), "/entities/") {
 				return nil
 			}
 			rel, err := filepath.Rel(a.dir, path)
@@ -740,6 +857,35 @@ func openSpawners(dir string) {
 	})
 }
 
+func replaceYAMLValue(text, key, value string) string {
+	pattern := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(key) + `:\s*)\S+`)
+	if pattern.MatchString(text) {
+		return pattern.ReplaceAllString(text, "${1}"+value)
+	}
+	return text
+}
+
+func writeZoneConfig(dir string) {
+	path := filepath.Join(dir, "plugins", "Zone", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	text := fmt.Sprintf("base: %s\ntoken: %s\n", baseURL, relayToken)
+	_ = os.WriteFile(path, []byte(text), 0o600)
+}
+
+func softenMobs(dir string) {
+	path := filepath.Join(dir, "plugins", "LevelledMobs", "rules.yml")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	next := strings.Replace(string(body), "ringed-tiers: 750", "ringed-tiers: 1500", 1)
+	if next != string(body) {
+		_ = os.WriteFile(path, []byte(next), 0o644)
+	}
+}
+
 func (a *App) logf(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	a.mu.Lock()
@@ -750,13 +896,35 @@ func (a *App) logf(format string, args ...any) {
 	a.mu.Unlock()
 }
 
-func prepareConfigs(dir string) {
-	path := filepath.Join(dir, "multipaper.yml")
-	if _, err := os.Stat(path); err != nil {
-		os.WriteFile(path, []byte("peer-connection:\n  compression-threshold: 256\n  consolidation-delay: 2\n"), 0o644)
-	} else if body, err := os.ReadFile(path); err == nil && strings.Contains(string(body), "compression-threshold: 0") {
-		os.WriteFile(path, []byte(strings.Replace(string(body), "compression-threshold: 0", "compression-threshold: 256", 1)), 0o644)
+//go:embed server-icon.png
+var serverIcon []byte
+
+func writeLink(dir string) {
+	path := filepath.Join(dir, "plugins", "MultiWorker", "link.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
 	}
+	text := fmt.Sprintf("base: %s\ntoken: %s\n", baseURL, relayToken)
+	_ = os.WriteFile(path, []byte(text), 0o600)
+}
+
+func prepareConfigs(dir string) {
+	_ = os.WriteFile(filepath.Join(dir, "server-icon.png"), serverIcon, 0o644)
+	writeLink(dir)
+	writeZoneConfig(dir)
+	softenMobs(dir)
+	path := filepath.Join(dir, "multipaper.yml")
+	body, err := os.ReadFile(path)
+	text := string(body)
+	if err != nil {
+		text = "optimizations:\n  ticks-per-inactive-entity-tracking: 20\npeer-connection:\n  compression-threshold: 256\n  consolidation-delay: 2\n"
+	}
+	text = replaceYAMLValue(text, "ticks-per-inactive-entity-tracking", "20")
+	text = replaceYAMLValue(text, "consolidation-delay", "2")
+	if !strings.Contains(text, "ticks-per-inactive-entity-tracking:") {
+		text += "optimizations:\n  ticks-per-inactive-entity-tracking: 20\n"
+	}
+	_ = os.WriteFile(path, []byte(text), 0o644)
 	paper := filepath.Join(dir, "config", "paper-global.yml")
 	if body, err := os.ReadFile(paper); err == nil {
 		text := string(body)

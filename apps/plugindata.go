@@ -21,21 +21,9 @@ func shareablePluginData(rel string) bool {
 	switch {
 	case strings.HasPrefix(rel, "Essentials/userdata/") && strings.HasSuffix(rel, ".yml"):
 		return true
-	case rel == "Essentials/warps.yml":
-		return true
-	case strings.HasPrefix(rel, "Essentials/warps/") && strings.HasSuffix(rel, ".yml"):
-		return true
 	case strings.HasPrefix(rel, "AuraSkills/userdata/") && strings.HasSuffix(rel, ".yml"):
 		return true
-	case strings.HasPrefix(rel, "AuraSkills/regiondata/") && strings.HasSuffix(rel, ".asrg"):
-		return true
 	case strings.HasPrefix(rel, "Slimefun/Players/") && (strings.HasSuffix(rel, ".yml") || strings.HasSuffix(rel, ".json")):
-		return true
-	case rel == "BreweryX/brewery-data.yml":
-		return true
-	case rel == "Elevator/data.dat":
-		return true
-	case rel == "GSit/data/data.yml":
 		return true
 	default:
 		return false
@@ -74,21 +62,47 @@ func (a *App) syncPluginData() {
 		remote[item.Path] = item
 	}
 	local := a.localPluginData()
+	seen := map[string]bool{}
 	for path, info := range local {
-		item, ok := remote[path]
-		if ok && item.Unix >= info.ModTime().Unix() && item.Size == info.Size() {
-			continue
-		}
+		seen[path] = true
 		if time.Since(info.ModTime()) < 2*time.Second {
 			continue
 		}
-		if err := a.pushPluginData(client, path, info); err != nil {
-			a.logf("données %s: %v", path, err)
+		item, ok := remote[path]
+		full := filepath.Join(a.dir, "plugins", filepath.FromSlash(path))
+		hash := fileSHA256(full)
+		if ok && item.SHA != "" && item.SHA == hash {
+			continue
+		}
+		if skillFile(path) {
+			body, err := os.ReadFile(full)
+			if err == nil && skillScore(body) > item.Score+0.5 {
+				if err := a.pushPluginData(client, path, info); err != nil {
+					a.logf("données %s: %v", path, err)
+				}
+				continue
+			}
+			if ok && item.Score > skillScore(mustRead(full))+0.5 {
+				if err := a.pullPluginData(client, item); err != nil {
+					a.logf("données %s: %v", path, err)
+				}
+				continue
+			}
+		}
+		if a.playerOwns(path, info) {
+			if err := a.pushPluginData(client, path, info); err != nil {
+				a.logf("données %s: %v", path, err)
+			}
+			continue
+		}
+		if ok && (item.SHA == "" || item.SHA != hash) {
+			if err := a.pullPluginData(client, item); err != nil {
+				a.logf("données %s: %v", path, err)
+			}
 		}
 	}
 	for path, item := range remote {
-		info, ok := local[path]
-		if ok && info.ModTime().Unix() >= item.Unix {
+		if seen[path] || !shareablePluginData(path) {
 			continue
 		}
 		if err := a.pullPluginData(client, item); err != nil {
@@ -97,14 +111,63 @@ func (a *App) syncPluginData() {
 	}
 }
 
+func skillFile(rel string) bool {
+	return strings.HasPrefix(rel, "AuraSkills/userdata/") && strings.HasSuffix(rel, ".yml")
+}
+
+func skillScore(body []byte) float64 {
+	score := 0.0
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "level:") {
+			n, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "level:")))
+			score += float64(n) * 100000
+		}
+		if strings.HasPrefix(line, "xp:") {
+			n, _ := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "xp:")), 64)
+			score += n
+		}
+	}
+	return score
+}
+
+func mustRead(path string) []byte {
+	body, _ := os.ReadFile(path)
+	return body
+}
+
+func keepLocalBackup(dir, rel string) {
+	src := filepath.Join(dir, "plugins", filepath.FromSlash(rel))
+	body, err := os.ReadFile(src)
+	if err != nil {
+		return
+	}
+	stamp := time.Now().UTC().Format("20060102-150405")
+	target := filepath.Join(dir, "plugins", "_backup", stamp, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(target, body, 0o644)
+}
+
+func (a *App) playerOwns(rel string, info os.FileInfo) bool {
+	id := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+	if len(id) != 36 {
+		return false
+	}
+	dat, err := os.Stat(filepath.Join(a.dir, "world", "playerdata", id+".dat"))
+	if err != nil {
+		return false
+	}
+	return !dat.ModTime().Add(3 * time.Minute).Before(info.ModTime())
+}
+
 func (a *App) localPluginData() map[string]os.FileInfo {
 	found := map[string]os.FileInfo{}
 	root := filepath.Join(a.dir, "plugins")
 	roots := []string{
 		"Essentials/userdata",
-		"Essentials/warps",
 		"AuraSkills/userdata",
-		"AuraSkills/regiondata",
 		"Slimefun/Players",
 	}
 	for _, rel := range roots {
@@ -127,12 +190,6 @@ func (a *App) localPluginData() map[string]os.FileInfo {
 			found[name] = info
 			return nil
 		})
-	}
-	for _, rel := range []string{"Essentials/warps.yml", "BreweryX/brewery-data.yml", "Elevator/data.dat", "GSit/data/data.yml"} {
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
-		if err == nil && !info.IsDir() {
-			found[rel] = info
-		}
 	}
 	return found
 }
@@ -159,6 +216,10 @@ func (a *App) pushPluginData(client *http.Client, rel string, info os.FileInfo) 
 	}
 	io.Copy(io.Discard, response.Body)
 	response.Body.Close()
+	if response.StatusCode == http.StatusConflict {
+		a.logf("niveaux gardés %s", rel)
+		return nil
+	}
 	if response.StatusCode != http.StatusNoContent {
 		return errStatus(response.Status)
 	}
@@ -199,6 +260,14 @@ func (a *App) pullPluginData(client *http.Client, item fileItem) error {
 		stamp := time.Unix(item.Unix, 0)
 		_ = os.Chtimes(partial, stamp, stamp)
 	}
+	if skillFile(item.Path) {
+		incoming, _ := os.ReadFile(partial)
+		if previous, err := os.ReadFile(target); err == nil && skillScore(previous) > skillScore(incoming)+0.5 {
+			os.Remove(partial)
+			return nil
+		}
+	}
+	keepLocalBackup(a.dir, item.Path)
 	if err := installFile(partial, target); err != nil {
 		return nil
 	}

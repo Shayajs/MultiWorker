@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) Update() string {
@@ -23,35 +21,46 @@ func (a *App) Update() string {
 	}
 	version := a.remoteVersion
 	sum := a.remoteSHA
-	if version == "" || sum == "" {
-		a.mu.Unlock()
-		return "base sans executable"
-	}
-	if !versionLess(workerVersion, version) {
+	updaterVersion := a.remoteUpdater
+	updaterSum := a.remoteUpdaterSHA
+	workerNew := sum != "" && versionLess(workerVersion, version)
+	updaterNew := updaterSum != "" && updaterSum != a.localUpdaterSHA
+	if !workerNew && !updaterNew {
 		a.mu.Unlock()
 		return "deja a jour"
 	}
 	a.updating = true
 	a.mu.Unlock()
-	if err := a.downloadUpdate(sum); err != nil {
+	fail := func(err error) string {
 		a.mu.Lock()
 		a.updating = false
 		a.mu.Unlock()
 		a.logf("mise a jour: %v", err)
 		return err.Error()
 	}
-	a.Stop()
-	if err := launchUpdater(a.dir); err != nil {
+	if updaterNew {
+		if err := a.installUpdater(updaterVersion, updaterSum); err != nil {
+			return fail(err)
+		}
+		a.mu.Lock()
+		a.localUpdaterSHA = updaterSum
+		a.mu.Unlock()
+		a.logf("Update.exe remplace")
+	}
+	if !workerNew {
 		a.mu.Lock()
 		a.updating = false
+		a.updateNote = "A jour"
 		a.mu.Unlock()
-		a.logf("mise a jour: %v", err)
-		return err.Error()
+		return "updateur a jour"
+	}
+	if err := a.downloadUpdate(sum); err != nil {
+		return fail(err)
+	}
+	if err := launchUpdater(a.dir); err != nil {
+		return fail(err)
 	}
 	a.logf("redemarrage vers %s", version)
-	if a.ctx != nil {
-		wailsruntime.Quit(a.ctx)
-	}
 	return "mise a jour"
 }
 
@@ -59,19 +68,100 @@ func (a *App) considerUpdate() {
 	a.mu.Lock()
 	version := a.remoteVersion
 	sum := a.remoteSHA
+	updaterSum := a.remoteUpdaterSHA
+	localUpdater := a.localUpdaterSHA
 	busy := a.updating
 	told := a.updateTold
-	if busy || sum == "" || !versionLess(workerVersion, version) {
-		a.mu.Unlock()
+	a.mu.Unlock()
+	workerNew := sum != "" && versionLess(workerVersion, version)
+	updaterNew := updaterSum != "" && updaterSum != localUpdater
+	if busy || (!workerNew && !updaterNew) {
 		return
 	}
 	if !told {
+		a.mu.Lock()
 		a.updateTold = true
+		a.mu.Unlock()
+		if workerNew {
+			a.logf("version %s disponible", version)
+		} else {
+			a.logf("Update.exe plus recent")
+		}
 	}
-	a.mu.Unlock()
-	if !told {
-		a.logf("version %s disponible", version)
+}
+
+func (a *App) installUpdater(version, want string) error {
+	part := filepath.Join(a.dir, "Update.exe.part")
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/files/Update.exe", nil)
+	if err != nil {
+		return err
 	}
+	request.Header.Set("X-Worker-Token", relayToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("Update.exe %s", response.Status)
+	}
+	file, err := os.Create(part)
+	if err != nil {
+		return err
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(file, sum), response.Body); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); want != "" && got != want {
+		os.Remove(part)
+		return fmt.Errorf("empreinte de Update.exe differente")
+	}
+	dest := filepath.Join(a.dir, "Update.exe")
+	if err := swapFile(part, dest); err != nil {
+		return err
+	}
+	if version == "" {
+		version = "0"
+	}
+	return os.WriteFile(filepath.Join(a.dir, "Update.version"), []byte(version+"\n"), 0o644)
+}
+
+func swapFile(tmp, dst string) error {
+	backup := dst + ".bak"
+	if _, err := os.Stat(dst); err == nil {
+		_ = os.Remove(backup)
+		if err := os.Rename(dst, backup); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		if _, statErr := os.Stat(backup); statErr == nil {
+			_ = os.Rename(backup, dst)
+		}
+		return err
+	}
+	os.Remove(backup)
+	return nil
+}
+
+func fileSHA(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func (a *App) downloadUpdate(want string) error {

@@ -32,15 +32,42 @@ public final class PdcFix implements ClassFileTransformer {
 
     @Override
     public byte[] transform(Module module, ClassLoader loader, String name, Class<?> type, ProtectionDomain domain, byte[] bytes) {
-        if (!OWNER.equals(name)) {
-            return null;
-        }
         try {
-            return transform(bytes);
+            if (OWNER.equals(name)) {
+                return transform(bytes);
+            }
+            if ("puregero/multipaper/MultiPaper".equals(name)) {
+                return transformTimeout(bytes);
+            }
         } catch (RuntimeException error) {
             error.printStackTrace();
-            return null;
         }
+        return null;
+    }
+
+    static byte[] transformTimeout(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        ClassWriter writer = new ClassWriter(reader, 0);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                MethodVisitor method = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("readRegionFile".equals(name) && "(Ljava/lang/String;Ljava/lang/String;II)Ljava/io/DataInput;".equals(descriptor)) {
+                    return new MethodVisitor(Opcodes.ASM9, method) {
+                        @Override
+                        public void visitLdcInsn(Object value) {
+                            if (value instanceof Long && ((Long) value).longValue() == 20L) {
+                                super.visitLdcInsn(Long.valueOf(3L));
+                                return;
+                            }
+                            super.visitLdcInsn(value);
+                        }
+                    };
+                }
+                return method;
+            }
+        }, 0);
+        return writer.toByteArray();
     }
 
     static byte[] transform(byte[] bytes) {

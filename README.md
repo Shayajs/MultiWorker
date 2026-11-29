@@ -4,7 +4,7 @@
 
 MultiWorker fait jouer plusieurs PC sur le même monde Minecraft, chacun sur sa machine. Le jeu ne tourne pas sur le serveur distant. Il tourne à côté du client, sur le PC du joueur. Le serveur distant ne fait que garder la carte et dire quel PC possède quel chunk.
 
-La version du programme est **0.6.4**. Le monde est **Minecraft 1.20.1**, via MultiPaper. Un client plus récent peut se connecter. L’affichage est alors parfois faux. Le client 1.20.1 enlève ces artefacts.
+La version du programme est **0.8.3**. Le journal des versions est dans [CHANGELOG.md](CHANGELOG.md), et dans la fenêtre, derrière le livre en haut à droite. Le monde est **Minecraft 1.20.1**, via MultiPaper. Un client plus récent peut se connecter. L’affichage est alors parfois faux. Le client 1.20.1 enlève ces artefacts.
 
 Le dépôt contient le secret partagé entre les PC et le serveur. Il reste privé.
 
@@ -37,7 +37,7 @@ Le monde de cette partie est celui du master, dans `/home/ubuntu/multipaper-mast
 4. **Ouvrir** lance Minecraft. L’adresse à rejoindre est celle de la case **Jeu**.
 5. **Eteindre** arrête le serveur local. **Fermer** quitte la fenêtre.
 
-Le compte Minecraft doit être premium : le mode en ligne est actif. Le vol est autorisé, parce que le point d’apparition est en l’air.
+Le compte Minecraft doit être premium : le mode en ligne est actif. Le vol est autorisé, parce que le point d’apparition est en l’air. La personne qui joue sur ce PC devient administrateur de son serveur : `/tp`, `/setwarp`, `/warp`. Un warp posé ici reste sur ce PC.
 
 Un ami garde son propre exe et son propre port. Les deux PC voient la même carte. Chacun joue sur sa machine.
 
@@ -91,14 +91,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o multipaper-relay .
 
 Sur le VPS, le binaire actif est `/home/ubuntu/multipaper-relay/multipaper-relay`. On le remplace en déposant le fichier à côté, en arrêtant le conteneur, puis en le remettant en route. Le conteneur monte ce fichier : on n’écrase pas le binaire pendant qu’il tourne.
 
-La liste des plugins est `base/plugins.json`. Le même fichier est lu en direct sur le VPS, dans `/home/ubuntu/multipaper-base/plugins.json`. Un jar obligatoire est téléchargé, vérifié, et forcé dans `plugins/`. S’il change, le PC remplace le fichier. Un jar qui n’est plus dans la base, ou marqué `remove`, est retiré de `plugins/` et de `plugins-off`. Si Java tourne encore, le nouveau jar attend le prochain **Demarrer**. Les maisons, les compétences et les métiers partent sur un fil à part, toutes les 20 secondes. Les bases ouvertes, comme les tombes et les shulkers, restent sur le PC qui les a écrites.
+La liste des plugins est `base/plugins.json`. Le même fichier est lu en direct sur le VPS, dans `/home/ubuntu/multipaper-base/plugins.json`. Un jar obligatoire est téléchargé, vérifié, et forcé dans `plugins/`. S’il change, le PC remplace le fichier. Un jar qui n’est plus dans la base, ou marqué `remove`, est retiré de `plugins/` et de `plugins-off`. Si Java tourne encore, le nouveau jar attend le prochain **Demarrer**. Les maisons, les compétences et les métiers d’un joueur partent depuis le PC où il joue. MariaDB, sur le VPS, en garde chaque version. Un fichier de compétences plus pauvre est refusé. Les fichiers des monstres ne sont plus recopiés, pour éviter les doublons. La carte reste dans les fichiers du monde.
 
 ## Dossiers
 
 ```
 apps/          Fenêtre Windows, Wails. Le code Go et l’interface.
 apps/frontend  Écran : cases, boutons, logo, police pixel.
-relay/         Relais, API et envoi des fichiers. Un seul programme Go.
+relay/         Relais, API, envoi des fichiers, et MariaDB des données joueur.
 base/          plugins.json, la liste servie aux PC.
 docs/          Note d’architecture du 24 novembre, et l’ancien essai Docker.
 PC/            Copie locale de l’exe. Git l’ignore.
